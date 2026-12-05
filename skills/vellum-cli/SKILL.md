@@ -45,9 +45,9 @@ node bin/vellum.mjs <command> ...
 - `vellum-cli db validate --json`
   Validates database integrity: schema errors, duplicate IDs, and dangling foreign key references.
 - `vellum-cli db backup [--output <path>] --json`
-  Creates a timestamped snapshot in `data/backups/`.
+  Creates a timestamped snapshot in `data/backups/`, with images embedded so the file is self-contained.
 - `vellum-cli db export [--output <path>]`
-  Exports full database JSON.
+  Exports full database JSON, with images embedded as data URLs.
 - `vellum-cli db import <file> [--merge | --replace] [--force] --json`
   Imports an external database snapshot.
 - `vellum-cli db seed [--force] --json`
@@ -220,7 +220,7 @@ node bin/vellum.mjs <command> ...
 
 ### Assets (`assets`)
 Images with a caption, mentioned in scene text as `@asset[<name>]` (case-insensitive; the id also works; see section 4). The image is optional. In the Live Console a click on the mention opens the image and lets the DM show it to all connected players or only some of them.
-- **List / get** (image data is omitted unless `--full`):
+- **List / get** (`imageUrl` is a `media://image/...` reference to a file in `media/images/` next to the database; `--full` returns the picture as a data URL):
   ```bash
   vellum-cli assets list [--label a,b] [--search <query>] --json
   vellum-cli assets get <assetId> [--full] --json

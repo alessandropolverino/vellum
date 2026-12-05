@@ -6,6 +6,7 @@ import { useConfirmDelete } from './ConfirmDialog';
 import { LabelChips, LabelEditor, LabelFilter, LabelOption } from './Labels';
 import { addLabelFilter, hasAllLabels } from '../services/labels';
 import { Plus, Upload, Trash2, Copy, Check, Crop, Image as ImageIcon } from 'lucide-react';
+import { imageSrc, storeImage } from '../services/imageMedia';
 
 interface AssetsViewProps {
   assets: Asset[];
@@ -129,7 +130,7 @@ export const AssetsView: React.FC<AssetsViewProps> = ({
             >
               <div className="aspect-video bg-stone-950 flex items-center justify-center">
                 {asset.imageUrl ? (
-                  <img src={asset.imageUrl} alt={asset.name} className="w-full h-full object-cover" />
+                  <img src={imageSrc(asset.imageUrl)} alt={asset.name} className="w-full h-full object-cover" />
                 ) : (
                   <ImageIcon className="w-8 h-8 text-stone-700" />
                 )}
@@ -198,8 +199,9 @@ export const AssetsView: React.FC<AssetsViewProps> = ({
         <AssetImageEditor
           imageUrl={framing}
           onCancel={() => setFraming(null)}
-          onConfirm={(url) => {
-            setEditing((cur) => (cur ? { ...cur, imageUrl: url } : cur));
+          onConfirm={async (url) => {
+            const stored = await storeImage(url);
+            setEditing((cur) => (cur ? { ...cur, imageUrl: stored } : cur));
             setFraming(null);
           }}
         />
@@ -214,7 +216,7 @@ export const AssetsView: React.FC<AssetsViewProps> = ({
 
             <div className="aspect-video rounded-lg bg-stone-950 border border-stone-800 flex items-center justify-center overflow-hidden">
               {editing.imageUrl ? (
-                <img src={editing.imageUrl} alt="" className="w-full h-full object-contain" />
+                <img src={imageSrc(editing.imageUrl)} alt="" className="w-full h-full object-contain" />
               ) : (
                 <ImageIcon className="w-10 h-10 text-stone-700" />
               )}

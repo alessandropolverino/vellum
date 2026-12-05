@@ -2,6 +2,7 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
+use percent_encoding::percent_decode_str;
 use tauri::Manager;
 
 mod live;
@@ -78,6 +79,16 @@ fn get_media_audio_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     if !media_dir.exists() {
         fs::create_dir_all(&media_dir)
             .map_err(|e| format!("Failed to create media audio directory: {}", e))?;
+    }
+    Ok(media_dir)
+}
+
+fn get_media_images_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    let base_dir = get_base_dir(app)?;
+    let media_dir = base_dir.join("media").join("images");
+    if !media_dir.exists() {
+        fs::create_dir_all(&media_dir)
+            .map_err(|e| format!("Failed to create media images directory: {}", e))?;
     }
     Ok(media_dir)
 }
@@ -197,6 +208,12 @@ fn prune_backups(backups_dir: &Path, max_keep: usize) {
             .filter(|p| {
                 p.is_file()
                     && p.extension().map(|ext| ext == "json").unwrap_or(false)
+                    // The copy taken before images moved to media files is never pruned
+                    && !p
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .starts_with("vellum-premedia-")
             })
             .collect();
 
@@ -496,42 +513,120 @@ fn open_data_folder(app: tauri::AppHandle) -> Result<String, String> {
     Ok(path_str)
 }
 
-#[tauri::command]
-fn save_audio_media(
-    app: tauri::AppHandle,
-    filename: String,
-    data: Vec<u8>,
-) -> Result<String, String> {
-    let media_dir = get_media_audio_dir(&app)?;
-    let safe_name: String = filename
+/// Keep only characters that are safe in a file name inside the media directory
+fn sanitize_media_name(filename: &str) -> String {
+    filename
         .chars()
         .filter(|c| c.is_alphanumeric() || *c == '.' || *c == '-' || *c == '_')
-        .collect();
+        .collect()
+}
+
+/// Stores an uploaded audio file. The file arrives as a raw IPC body (name percent-encoded
+/// in the `x-filename` header), and `async` keeps the disk write off the main thread.
+#[tauri::command]
+async fn save_audio_media(
+    app: tauri::AppHandle,
+    request: tauri::ipc::Request<'_>,
+) -> Result<String, String> {
+    let tauri::ipc::InvokeBody::Raw(data) = request.body() else {
+        return Err("Expected the audio file as a binary body".to_string());
+    };
+    let filename = request
+        .headers()
+        .get("x-filename")
+        .and_then(|v| v.to_str().ok())
+        .map(|v| percent_decode_str(v).decode_utf8_lossy().into_owned())
+        .unwrap_or_default();
+    let safe_name = sanitize_media_name(&filename);
     let safe_name = if safe_name.is_empty() {
         format!("audio_{}.mp3", get_timestamp_slug())
     } else {
         safe_name
     };
-    let target = media_dir.join(&safe_name);
+    let target = get_media_audio_dir(&app)?.join(&safe_name);
     fs::write(&target, data).map_err(|e| format!("Failed to write audio file: {}", e))?;
     Ok(format!("media://audio/{}", safe_name))
 }
 
+/// Full path of a stored audio file, which the webview streams through the asset protocol
 #[tauri::command]
-fn read_audio_media(
-    app: tauri::AppHandle,
-    filename: String,
-) -> Result<Vec<u8>, String> {
-    let safe_name: String = filename
-        .chars()
-        .filter(|c| c.is_alphanumeric() || *c == '.' || *c == '-' || *c == '_')
-        .collect();
-    let media_dir = get_media_audio_dir(&app)?;
-    let target = media_dir.join(&safe_name);
-    if !target.exists() {
+fn audio_media_path(app: tauri::AppHandle, filename: String) -> Result<String, String> {
+    let safe_name = sanitize_media_name(&filename);
+    let target = get_media_audio_dir(&app)?.join(&safe_name);
+    if !target.is_file() {
         return Err(format!("Audio file '{}' not found", safe_name));
     }
-    fs::read(&target).map_err(|e| format!("Failed to read audio file: {}", e))
+    Ok(target.to_string_lossy().to_string())
+}
+
+/// Image files are named `<32 hex digits of the content hash>.<extension>`
+fn is_image_media_name(name: &str) -> bool {
+    name.split_once('.').is_some_and(|(hash, ext)| {
+        hash.len() == 32
+            && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            && ["png", "jpg", "webp", "gif", "bmp", "avif", "svg"].contains(&ext)
+    })
+}
+
+/// Stores an image under its content-hash name, received like an audio file (raw IPC body).
+/// A file that is already there is left alone: same name means same content.
+#[tauri::command]
+async fn save_image_media(
+    app: tauri::AppHandle,
+    request: tauri::ipc::Request<'_>,
+) -> Result<(), String> {
+    let tauri::ipc::InvokeBody::Raw(data) = request.body() else {
+        return Err("Expected the image as a binary body".to_string());
+    };
+    let name = request
+        .headers()
+        .get("x-filename")
+        .and_then(|v| v.to_str().ok())
+        .filter(|v| is_image_media_name(v))
+        .ok_or_else(|| "Invalid image file name".to_string())?;
+    let dir = get_media_images_dir(&app)?;
+    let target = dir.join(name);
+    if fs::metadata(&target).is_ok_and(|m| m.len() == data.len() as u64) {
+        return Ok(());
+    }
+
+    // Written aside and renamed, so a crash never leaves a truncated image under the real name
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let tmp_path = dir.join(format!(".{}.tmp.{}", name, unique));
+    let written = fs::File::create(&tmp_path)
+        .and_then(|mut file| {
+            file.write_all(data)?;
+            file.sync_all()
+        })
+        .and_then(|()| fs::rename(&tmp_path, &target));
+    if let Err(e) = written {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("Failed to write image file: {}", e));
+    }
+    Ok(())
+}
+
+/// Folder of the stored images, which the webview displays through the asset protocol
+#[tauri::command]
+fn image_media_dir(app: tauri::AppHandle) -> Result<String, String> {
+    Ok(get_media_images_dir(&app)?.to_string_lossy().to_string())
+}
+
+/// Bytes of a stored image, for the places that need its pixels (cropping, PDF, export)
+#[tauri::command]
+async fn read_image_media(
+    app: tauri::AppHandle,
+    filename: String,
+) -> Result<tauri::ipc::Response, String> {
+    if !is_image_media_name(&filename) {
+        return Err("Invalid image file name".to_string());
+    }
+    fs::read(get_media_images_dir(&app)?.join(&filename))
+        .map(tauri::ipc::Response::new)
+        .map_err(|e| format!("Failed to read image '{}': {}", filename, e))
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -549,7 +644,10 @@ pub fn run() {
             restore_database_backup,
             open_data_folder,
             save_audio_media,
-            read_audio_media,
+            audio_media_path,
+            save_image_media,
+            image_media_dir,
+            read_image_media,
             live::live_start,
             live::live_stop,
             live::live_status,

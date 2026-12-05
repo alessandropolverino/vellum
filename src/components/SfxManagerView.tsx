@@ -78,22 +78,25 @@ export const SfxManagerView: React.FC<SfxManagerViewProps> = ({
 
   const activeIds = soundboardEngine.getActiveTrackIds();
   const [isUploading, setIsUploading] = useState(false);
+  const [uploadFailed, setUploadFailed] = useState(false);
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+    const input = e.target;
+    const file = input.files?.[0];
     if (!file || !editingSfx) return;
+    const sfxId = editingSfx.id;
     setIsUploading(true);
+    setUploadFailed(false);
     try {
       const url = await storageRepository.saveAudioMedia(file);
-      setEditingSfx({
-        ...editingSfx,
-        customAudioUrl: url,
-      });
+      // The form stays editable meanwhile (and may have been closed): patch its current state.
+      setEditingSfx((current) => (current?.id === sfxId ? { ...current, customAudioUrl: url } : current));
     } catch (err) {
-      console.warn('Errore salvataggio media audio:', err);
+      console.warn('Failed to save audio media:', err);
+      setUploadFailed(true);
     } finally {
       setIsUploading(false);
-      e.target.value = '';
+      input.value = '';
     }
   };
 
@@ -146,7 +149,10 @@ export const SfxManagerView: React.FC<SfxManagerViewProps> = ({
             </button>
           )}
           <button
-            onClick={() => setEditingSfx(newSfx())}
+            onClick={() => {
+              setUploadFailed(false);
+              setEditingSfx(newSfx());
+            }}
             className="px-3.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-stone-950 font-semibold text-xs flex items-center gap-1.5"
           >
             <Plus className="w-4 h-4" /> {tr('New sound', 'Nuovo suono')}
@@ -224,7 +230,10 @@ export const SfxManagerView: React.FC<SfxManagerViewProps> = ({
                     )}
                   </button>
                   <button
-                    onClick={() => setEditingSfx(structuredClone(item))}
+                    onClick={() => {
+                      setUploadFailed(false);
+                      setEditingSfx(structuredClone(item));
+                    }}
                     className="px-2 py-1 rounded-md hover:bg-stone-800 text-stone-300 text-xs"
                   >
                     {tr('Edit', 'Modifica')}
@@ -379,11 +388,14 @@ export const SfxManagerView: React.FC<SfxManagerViewProps> = ({
                 <div className="flex items-center gap-2">
                   <label className="px-3 py-1.5 rounded bg-stone-800 hover:bg-stone-700 text-stone-200 cursor-pointer flex items-center gap-1.5 font-semibold">
                     <Upload className="w-3.5 h-3.5" />{' '}
-                    {tr('Choose Audio File from Disk', 'Scegli File Audio da Disco')}
+                    {isUploading
+                      ? tr('Adding file…', 'Aggiunta del file…')
+                      : tr('Choose Audio File from Disk', 'Scegli File Audio da Disco')}
                     <input
                       type="file"
                       accept="audio/*"
                       onChange={handleFileUpload}
+                      disabled={isUploading}
                       className="hidden"
                     />
                   </label>
@@ -407,6 +419,11 @@ export const SfxManagerView: React.FC<SfxManagerViewProps> = ({
                   )}
                   className="w-full px-2.5 py-1.5 rounded bg-stone-900 border border-stone-700 text-stone-300"
                 />
+                {uploadFailed && (
+                  <p className="text-red-400">
+                    {tr('Could not add the audio file.', 'Impossibile aggiungere il file audio.')}
+                  </p>
+                )}
               </div>
             </div>
 
@@ -431,7 +448,8 @@ export const SfxManagerView: React.FC<SfxManagerViewProps> = ({
                     onSaveSfx(editingSfx);
                     setEditingSfx(null);
                   }}
-                  className="px-4 py-1.5 rounded bg-amber-600 hover:bg-amber-500 text-stone-950 font-bold"
+                  disabled={isUploading}
+                  className="px-4 py-1.5 rounded bg-amber-600 hover:bg-amber-500 text-stone-950 font-bold disabled:opacity-50"
                 >
                   {tr('Save to Library', 'Salva nella Libreria')}
                 </button>

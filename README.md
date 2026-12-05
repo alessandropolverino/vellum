@@ -42,7 +42,7 @@ Web & Desktop application (**Tauri v2 + React 19 + TypeScript + Tailwind CSS**) 
    - Embedded agent instructions and skill specification in [`skills/vellum-cli/SKILL.md`](./skills/vellum-cli/SKILL.md).
 
 8. **Local Disk Persistence & Cloud-Ready Architecture**:
-   - Automatically saves to `./data/vellum-db.json` in web/dev mode and to the OS AppData directory in the native Tauri desktop app (plus full JSON Export/Import).
+   - Automatically saves to `./data/vellum-db.json` in web/dev mode and to the OS AppData directory in the native Tauri desktop app (plus full JSON Export/Import). Uploaded images and audio are stored as files in the `media/` folder next to it; JSON exports embed the images.
    - The storage layer (`src/services/storageRepository.ts`) implements the `IStorageRepository` interface, ready to plug into a future cloud/SaaS adapter.
 
 ## Install & Quick Start
@@ -130,6 +130,7 @@ Installers are published on [GitHub Releases](https://github.com/alessandropolve
 | Version | Date | Platform | Notes |
 | :--- | :--- | :--- | :--- |
 | *Unreleased* | — | Windows / macOS | [CHANGELOG.md](./CHANGELOG.md) |
+| 0.6.0 | 2026-12-05 | Windows | [Release notes](https://github.com/alessandropolverino/vellum/releases/tag/windows-v0.6.0) |
 | 0.5.0 | 2026-12-05 | Windows | [Release notes](https://github.com/alessandropolverino/vellum/releases/tag/windows-v0.5.0) |
 | 0.4.2 | 2026-11-08 | Windows | [Release notes](https://github.com/alessandropolverino/vellum/releases/tag/windows-v0.4.2) |
 | 0.4.1 | 2026-11-08 | Windows | [Release notes](https://github.com/alessandropolverino/vellum/releases/tag/windows-v0.4.1) |

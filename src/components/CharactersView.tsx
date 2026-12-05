@@ -30,6 +30,7 @@ import {
   Plus,
   ChevronDown,
 } from 'lucide-react';
+import { imageSrc } from '../services/imageMedia';
 
 interface CharactersViewProps {
   characters: CharacterEntity[];
@@ -443,7 +444,7 @@ export const CharactersView: React.FC<CharactersViewProps> = ({
                               <div className="flex items-center gap-2 min-w-0">
                                 {m.portraitUrl && (
                                   <img
-                                    src={m.portraitUrl}
+                                    src={imageSrc(m.portraitUrl)}
                                     alt={m.name}
                                     className="w-8 h-8 rounded object-cover border border-amber-500/30 shrink-0"
                                   />
@@ -520,7 +521,7 @@ export const CharactersView: React.FC<CharactersViewProps> = ({
                   <div className="flex items-center gap-3 min-w-0">
                     {c.portraitUrl ? (
                       <img
-                        src={c.portraitUrl}
+                        src={imageSrc(c.portraitUrl)}
                         alt={c.name}
                         className="w-9 h-9 rounded-md object-cover border border-stone-700 shrink-0"
                       />

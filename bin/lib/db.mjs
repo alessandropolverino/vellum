@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { externalizeImages, inlineImages, missingImages, IMAGE_MEDIA_SCHEMA_VERSION } from './images.mjs';
 import { c } from './output.mjs';
 
 const DEFAULT_DB_FILENAME = 'vellum-db.json';
@@ -190,6 +191,8 @@ export function saveDb(db, options = {}) {
 
   db.lastSavedAt = new Date().toISOString();
   ensureDbArrays(db);
+  // Only once the app has converted the database: an older app cannot display media files.
+  if (db.version >= IMAGE_MEDIA_SCHEMA_VERSION) externalizeImages(db, dbPath);
 
   const payload = JSON.stringify(db, null, 2);
   const tmpPath = `${dbPath}.tmp.${process.pid}.${Date.now()}`;
@@ -227,14 +230,15 @@ export function backupDb(options = {}) {
     ? path.resolve(options.output)
     : path.join(backupDir, `vellum-db-backup-${timestamp}.json`);
 
-  fs.writeFileSync(backupPath, JSON.stringify(db, null, 2), 'utf-8');
+  // Self-contained: the copy may be taken elsewhere, away from the media folder.
+  fs.writeFileSync(backupPath, JSON.stringify(inlineImages(db, dbPath), null, 2), 'utf-8');
   return { backupPath, sourcePath: dbPath };
 }
 
 /**
  * Validates entity relationships and schema integrity.
  */
-export function validateDb(db) {
+export function validateDb(db, dbPath) {
   const errors = [];
   const warnings = [];
 
@@ -316,6 +320,12 @@ export function validateDb(db) {
   for (const inst of db.playInstances) {
     if (!adventureIds.has(inst.adventureId)) {
       warnings.push(`PlayInstance "${inst.id}" references nonexistent adventure "${inst.adventureId}"`);
+    }
+  }
+
+  if (dbPath) {
+    for (const ref of missingImages(db, dbPath)) {
+      warnings.push(`Image file missing from the media folder: "${ref}"`);
     }
   }
 
