@@ -32,6 +32,9 @@ export interface BackupEntry {
 export interface IStorageRepository {
   loadDatabase(): Promise<{ db: DndDatabase; source: string; migrated?: boolean; mtimeMs?: number }>;
   saveDatabase(db: DndDatabase): Promise<StorageSaveResult>;
+  queueSave(db: DndDatabase): Promise<StorageSaveResult>;
+  flushPendingSave(): Promise<void>;
+  hasPendingSave(): boolean;
   checkExternalUpdate(knownMtimeMs: number): Promise<ExternalCheckResult>;
   exportToJsonFile(db: DndDatabase): void;
   importFromJsonString(rawJson: string): DndDatabase;
@@ -57,7 +60,62 @@ declare global {
   }
 }
 
+/** Idle time after the last edit before the database is written. */
+const SAVE_DEBOUNCE_MS = 600;
+/** Upper bound for postponing a write while edits keep coming. */
+const SAVE_MAX_WAIT_MS = 4000;
+
+interface PendingSave {
+  db: DndDatabase;
+  since: number;
+  waiters: { resolve: (r: StorageSaveResult) => void; reject: (e: unknown) => void }[];
+}
+
 export class LocalFirstRepository implements IStorageRepository {
+  private pending: PendingSave | null = null;
+  private saveTimer: ReturnType<typeof setTimeout> | undefined;
+  private writeChain: Promise<unknown> = Promise.resolve();
+
+  hasPendingSave(): boolean {
+    return this.pending !== null;
+  }
+
+  /**
+   * Coalesce rapid edits (typing) into a single write: serializing the whole database on
+   * every keystroke blocks the UI. Resolves once a write containing this state is done.
+   */
+  queueSave(db: DndDatabase): Promise<StorageSaveResult> {
+    return new Promise((resolve, reject) => {
+      const pending = this.pending ?? { db, since: Date.now(), waiters: [] };
+      pending.db = db;
+      pending.waiters.push({ resolve, reject });
+      this.pending = pending;
+      clearTimeout(this.saveTimer);
+      const left = pending.since + SAVE_MAX_WAIT_MS - Date.now();
+      this.saveTimer = setTimeout(() => void this.flushPendingSave(), Math.max(0, Math.min(SAVE_DEBOUNCE_MS, left)));
+    });
+  }
+
+  /** Write any postponed edit now and wait for all writes to finish. */
+  async flushPendingSave(): Promise<void> {
+    if (this.pending) await this.saveDatabase(this.pending.db).catch(() => undefined);
+    else await this.writeChain;
+  }
+
+  /** Write immediately. Supersedes a postponed edit; writes never run concurrently. */
+  saveDatabase(db: DndDatabase): Promise<StorageSaveResult> {
+    clearTimeout(this.saveTimer);
+    const waiters = this.pending?.waiters ?? [];
+    this.pending = null;
+    const result = this.writeChain.then(() => this.writeDatabase(db));
+    this.writeChain = result.catch(() => undefined);
+    result.then(
+      (r) => waiters.forEach((w) => w.resolve(r)),
+      (e) => waiters.forEach((w) => w.reject(e))
+    );
+    return result;
+  }
+
   private isTauri(): boolean {
     return typeof window !== 'undefined' && Boolean(window.__TAURI_INTERNALS__?.invoke);
   }
@@ -183,7 +241,7 @@ export class LocalFirstRepository implements IStorageRepository {
     return { hasChanged: false };
   }
 
-  async saveDatabase(db: DndDatabase): Promise<StorageSaveResult> {
+  private async writeDatabase(db: DndDatabase): Promise<StorageSaveResult> {
     const updated: DndDatabase = {
       ...normalizeDatabase(db),
       lastSavedAt: new Date().toISOString(),
@@ -278,6 +336,7 @@ export class LocalFirstRepository implements IStorageRepository {
   }
 
   async createBackup(label?: string): Promise<BackupEntry> {
+    await this.flushPendingSave();
     if (this.isTauri()) {
       const entry = (await window.__TAURI_INTERNALS__!.invoke('create_database_backup', {
         label: label || 'manual',
@@ -320,6 +379,7 @@ export class LocalFirstRepository implements IStorageRepository {
   }
 
   async restoreBackup(filename: string): Promise<DndDatabase> {
+    await this.flushPendingSave();
     if (this.isTauri()) {
       const raw = (await window.__TAURI_INTERNALS__!.invoke('restore_database_backup', {
         backupFilename: filename,
@@ -357,6 +417,7 @@ export class LocalFirstRepository implements IStorageRepository {
     filename: string,
     currentDb: DndDatabase
   ): Promise<{ db: DndDatabase; summary: IntegrationSummary }> {
+    await this.flushPendingSave();
     let backupRaw: string | null = null;
     if (this.isTauri()) {
       // To read without replacing current db, read through restore_database_backup
