@@ -4,6 +4,13 @@ All notable user-facing changes to Vellum are documented in this file.
 
 ## Unreleased
 
+## Windows 0.5.0 — 2026-12-05
+
+- App: typing in the story editor is much smoother: edits are saved shortly after you pause instead of on every keystroke, and the page preview no longer holds back the text.
+- App: new **Edit page** view in the story editor to edit text, headings, lists, read-aloud and DM note boxes and table cells directly on the rendered page.
+- App: in **Edit page**, the `/` menu and the `@npc[`, `@sfx[`… pickers work while you type, and the Resources panel inserts where you last had the cursor.
+- App: in **Edit page**, add and delete table rows and columns, create, edit and swap encounters and statblocks, and move or delete tables, boxes, encounters and statblocks.
+
 ## Windows 0.4.2 — 2026-11-08
 
 - Windows: Fixed `vellum-cli` failing after an update with `ERR_MODULE_NOT_FOUND` for `lib/assets.mjs`: the installer flattened the CLI's `lib` folder and the `skills/vellum-cli` folder. They now install with their folder structure (updating or reinstalling repairs it), and the CLI reports a clear error if `lib` is ever missing.

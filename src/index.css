@@ -24,3 +24,21 @@
     #edd9b4 100%
   );
 }
+
+/* Blocks of the rendered page while editing it in place. */
+.editable-block {
+  outline: 1px dashed transparent;
+  outline-offset: 2px;
+  min-height: 1.4em;
+  cursor: text;
+}
+.editable-block:hover {
+  outline-color: rgba(88, 24, 13, 0.3);
+}
+.editable-block:focus {
+  outline: 1px solid rgba(88, 24, 13, 0.6);
+}
+.editable-block[data-placeholder]:empty::after {
+  content: attr(data-placeholder);
+  opacity: 0.45;
+}

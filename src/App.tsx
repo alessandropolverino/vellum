@@ -23,6 +23,7 @@ import { SfxManagerView } from './components/SfxManagerView';
 import { AssetsView } from './components/AssetsView';
 import { DataBackupModal } from './components/DataBackupModal';
 import { UpdateControl } from './components/UpdateModal';
+import { COMMIT_EDIT_EVENT } from './components/EditableText';
 import {
   BookOpen,
   Compass,
@@ -100,6 +101,49 @@ export const App: React.FC = () => {
     return soundboardEngine.subscribe(() => setAudioTick((t) => t + 1));
   }, []);
 
+  // Don't lose a postponed save when the app is closed.
+  useEffect(() => {
+    // Commit the block being typed in before flushing, so the write includes it.
+    const commitFocusedEdit = () => {
+      const focused = document.activeElement as HTMLElement | null;
+      focused?.dispatchEvent(new Event(COMMIT_EDIT_EVENT));
+      focused?.blur();
+    };
+    const commitAndFlush = () => {
+      commitFocusedEdit();
+      return storageRepository.flushPendingSave();
+    };
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (window.__TAURI_INTERNALS__) return;
+      commitFocusedEdit();
+      if (!storageRepository.hasPendingSave()) return;
+      void storageRepository.flushPendingSave();
+      e.preventDefault();
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    let unlisten: (() => void) | undefined;
+    let disposed = false;
+    if (window.__TAURI_INTERNALS__) {
+      import('@tauri-apps/api/window')
+        .then(({ getCurrentWindow }) =>
+          getCurrentWindow().onCloseRequested(async () => {
+            // Never keep the window open forever if the disk write hangs.
+            await Promise.race([commitAndFlush(), new Promise((r) => setTimeout(r, 3000))]);
+          })
+        )
+        .then((fn) => {
+          if (disposed) fn();
+          else unlisten = fn;
+        })
+        .catch((err) => console.warn('Close handler unavailable:', err));
+    }
+    return () => {
+      disposed = true;
+      unlisten?.();
+      window.removeEventListener('beforeunload', onBeforeUnload);
+    };
+  }, []);
+
   // Clear external update toast after 4 seconds
   useEffect(() => {
     if (!externalUpdateNotice) return;
@@ -168,7 +212,7 @@ export const App: React.FC = () => {
     setSaveStatus('saving');
     pendingSavesRef.current += 1;
     isSavingRef.current = true;
-    storageRepository.saveDatabase(nextDb).then((res) => {
+    storageRepository.queueSave(nextDb).then((res) => {
       if (res.mtimeMs) {
         lastMtimeRef.current = res.mtimeMs;
       }
