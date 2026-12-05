@@ -130,6 +130,7 @@ Installers are published on [GitHub Releases](https://github.com/alessandropolve
 | Version | Date | Platform | Notes |
 | :--- | :--- | :--- | :--- |
 | *Unreleased* | — | Windows / macOS | [CHANGELOG.md](./CHANGELOG.md) |
+| 0.8.0 | 2026-12-05 | Windows | [Release notes](https://github.com/alessandropolverino/vellum/releases/tag/windows-v0.8.0) |
 | 0.7.0 | 2026-12-05 | Windows | [Release notes](https://github.com/alessandropolverino/vellum/releases/tag/windows-v0.7.0) |
 | 0.6.0 | 2026-12-05 | Windows | [Release notes](https://github.com/alessandropolverino/vellum/releases/tag/windows-v0.6.0) |
 | 0.5.0 | 2026-12-05 | Windows | [Release notes](https://github.com/alessandropolverino/vellum/releases/tag/windows-v0.5.0) |
