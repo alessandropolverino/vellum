@@ -4,6 +4,10 @@ All notable user-facing changes to Vellum are documented in this file.
 
 ## Unreleased
 
+## Windows 0.7.0 — 2026-12-05
+
+- App: new **Mixer** in the live session’s Sounds tab: set the overall volume and, for each sound playing, change its volume, pause and resume it, switch looping on or off, stop it and, for audio files, jump to any point. Volume and loop choices are kept for the next time you play that sound, until you close the app.
+
 ## Windows 0.6.0 — 2026-12-05
 
 - App: portraits and asset images are now saved as files in the `media/images` folder instead of inside the database, so saving and loading stay fast however many pictures you have. Existing images are moved automatically the first time you open the app, after a `premedia` backup of the old database that is never auto-deleted. JSON exports still contain the images; backups in the backups folder now refer to the media folder, so keep it when copying your data by hand. An older version of the app cannot display moved images.
