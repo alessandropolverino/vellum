@@ -1,9 +1,9 @@
 import React, { useState } from 'react';
-import { Presentation, Square, Users, QrCode } from 'lucide-react';
+import { Presentation, Square, Users, QrCode, Image as ImageIcon, User } from 'lucide-react';
 import { useLanguage } from '../i18n/LanguageContext';
 import type { LiveSessionApi } from '../services/useLiveSession';
-import type { ShareRef } from '../services/liveSheet';
-import type { Asset } from '../types/dnd';
+import { shareKey } from '../services/liveSheet';
+import type { Asset, CharacterEntity, ShareRef, ShownEntry } from '../types/dnd';
 import { imageSrc } from '../services/imageMedia';
 
 interface ShareToPlayersPanelProps {
@@ -27,11 +27,15 @@ export const ShareToPlayersPanel: React.FC<ShareToPlayersPanelProps> = ({
   onOpenLive,
 }) => {
   const { tr } = useLanguage();
-  const [selected, setSelected] = useState<string[]>([]);
+  const share = live.shown.find((e) => shareKey(e.ref) === shareKey(target));
+  const [selected, setSelected] = useState<string[]>(() => share?.targets ?? []);
   const running = Boolean(live.info);
-  const players = live.claimed;
-  const share = live.share;
-  const showingThis = share?.ref.kind === target.kind && share.ref.id === target.id;
+  const players = Object.entries(characterNames).map(([characterId, name]) => ({
+    characterId,
+    name,
+    claim: live.claimed.find((c) => c.characterId === characterId),
+  }));
+  const audience = useAudienceLabel(characterNames);
 
   const toggle = (id: string) =>
     setSelected((cur) => (cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]));
@@ -69,32 +73,17 @@ export const ShareToPlayersPanel: React.FC<ShareToPlayersPanelProps> = ({
         </div>
       ) : (
         <>
-          {showingThis && share && (
+          {share && (
             <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-700/50 bg-stone-950 px-2 py-1.5 text-xs">
-              <span className="text-amber-200">
-                {share.targets === null
-                  ? tr('Showing to everyone', 'In mostra a tutti')
-                  : tr(
-                      `Showing to ${share.targets.length} player(s)`,
-                      `In mostra a ${share.targets.length} giocatore/i`
-                    )}
-              </span>
+              <span className="text-amber-200">{audience(share)}</span>
               <button
-                onClick={() => live.stopShowing()}
+                onClick={() => live.hide(target)}
                 className="shrink-0 px-2 py-0.5 rounded bg-stone-800 hover:bg-stone-700 flex items-center gap-1"
               >
                 <Square className="w-3 h-3 fill-current" />
-                {tr('Stop', 'Nascondi')}
+                {tr('Hide', 'Nascondi')}
               </button>
             </div>
-          )}
-          {!showingThis && share && (
-            <p className="text-[11px] text-stone-500">
-              {tr(
-                'Something else is being shown; showing this replaces it.',
-                "Qualcos'altro è in mostra; mostrare questo lo sostituisce."
-              )}
-            </p>
           )}
 
           <button
@@ -111,7 +100,7 @@ export const ShareToPlayersPanel: React.FC<ShareToPlayersPanelProps> = ({
             </div>
             {players.length === 0 ? (
               <p className="text-xs text-stone-500">
-                {tr('No players connected yet.', 'Nessun giocatore connesso.')}
+                {tr('No characters in this party yet.', 'Nessun personaggio in questo gruppo.')}
               </p>
             ) : (
               <ul className="space-y-1">
@@ -124,10 +113,12 @@ export const ShareToPlayersPanel: React.FC<ShareToPlayersPanelProps> = ({
                         onChange={() => toggle(p.characterId)}
                       />
                       <span className="truncate">
-                        {p.nickname || tr('Player', 'Giocatore')}
+                        {p.name}
                         <span className="text-stone-500">
                           {' · '}
-                          {characterNames[p.characterId] ?? p.characterId}
+                          {p.claim
+                            ? p.claim.nickname || tr('connected', 'connesso')
+                            : tr('not connected', 'non connesso')}
                         </span>
                       </span>
                     </label>
@@ -146,6 +137,113 @@ export const ShareToPlayersPanel: React.FC<ShareToPlayersPanelProps> = ({
         </>
       )}
     </aside>
+  );
+};
+
+/** "Everyone", or the names of the characters that can see an entry. */
+function useAudienceLabel(characterNames: Record<string, string>) {
+  const { tr } = useLanguage();
+  return (entry: ShownEntry) => {
+    if (entry.targets === null) return tr('Visible to everyone', 'Visibile a tutti');
+    const names = entry.targets.map((id) => characterNames[id] ?? id).join(', ');
+    return tr(`Visible to ${names}`, `Visibile a ${names}`);
+  };
+}
+
+interface ShownToPlayersListProps {
+  live: LiveSessionApi;
+  characters: CharacterEntity[];
+  assets: Asset[];
+  characterNames: Record<string, string>;
+  /** Opens the entity's window, where the DM can also change who sees it. */
+  onOpen: (ref: ShareRef) => void;
+}
+
+/** The DM's side tab: everything players can currently see, each of which can be hidden. */
+export const ShownToPlayersList: React.FC<ShownToPlayersListProps> = ({
+  live,
+  characters,
+  assets,
+  characterNames,
+  onOpen,
+}) => {
+  const { tr } = useLanguage();
+  const audience = useAudienceLabel(characterNames);
+
+  return (
+    <div className="bg-stone-900/90 border border-stone-800 rounded-xl p-3.5 space-y-2">
+      <div className="flex items-center justify-between gap-2">
+        <span className="font-header text-xs font-bold text-amber-400 uppercase tracking-wider">
+          {tr('Shown to Players', 'Mostrati ai Giocatori')}
+        </span>
+        {live.shown.length > 1 && (
+          <button
+            onClick={() => live.hideAll()}
+            className="text-[11px] text-stone-400 hover:text-red-300 cursor-pointer"
+          >
+            {tr('Hide all', 'Nascondi tutto')}
+          </button>
+        )}
+      </div>
+      {live.shown.length === 0 ? (
+        <p className="text-xs text-stone-500">
+          {tr(
+            'Nothing is shown. Open a tagged character, NPC, monster or asset and use "Show to players".',
+            'Niente in mostra. Apri un personaggio, PNG, mostro o asset taggato e usa "Mostra ai giocatori".'
+          )}
+        </p>
+      ) : (
+        <ul className="space-y-2 max-h-[55vh] overflow-y-auto pr-1">
+          {live.shown.map((entry) => {
+            const asset =
+              entry.ref.kind === 'asset' ? assets.find((a) => a.id === entry.ref.id) : undefined;
+            const entity =
+              asset ??
+              (entry.ref.kind === 'character'
+                ? characters.find((c) => c.id === entry.ref.id)
+                : undefined);
+            const Icon = entry.ref.kind === 'asset' ? ImageIcon : User;
+            return (
+              <li
+                key={shareKey(entry.ref)}
+                className="flex items-center gap-2 rounded-lg bg-stone-950 border border-stone-800 p-2 text-xs"
+              >
+                <button
+                  disabled={!entity}
+                  onClick={() => onOpen(entry.ref)}
+                  className="flex-1 min-w-0 flex items-center gap-2 text-left cursor-pointer disabled:cursor-default"
+                >
+                  {asset?.imageUrl ? (
+                    <img
+                      src={imageSrc(asset.imageUrl)}
+                      alt=""
+                      className="w-9 h-9 shrink-0 rounded object-cover border border-stone-700"
+                    />
+                  ) : (
+                    <span className="w-9 h-9 shrink-0 rounded bg-stone-800 flex items-center justify-center text-amber-300">
+                      <Icon className="w-4 h-4" />
+                    </span>
+                  )}
+                  <span className="min-w-0">
+                    <span className="block truncate font-bold text-amber-200">
+                      {entity?.name ?? tr('Deleted item', 'Elemento eliminato')}
+                    </span>
+                    <span className="block truncate text-stone-400">{audience(entry)}</span>
+                  </span>
+                </button>
+                <button
+                  onClick={() => live.hide(entry.ref)}
+                  className="shrink-0 px-2 py-1 rounded bg-stone-800 hover:bg-stone-700 text-stone-200 flex items-center gap-1 cursor-pointer"
+                >
+                  <Square className="w-3 h-3 fill-current" />
+                  {tr('Hide', 'Nascondi')}
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </div>
   );
 };
 

@@ -62,7 +62,7 @@ struct PlayerData {
     views: HashMap<String, String>,
     /// character id -> nickname the player typed when picking it
     nicknames: HashMap<String, String>,
-    /// kind ("combat", "shown") -> latest payload for every player; replayed to late joiners
+    /// kind ("combat") -> latest payload for every player; replayed to late joiners
     shared: HashMap<String, String>,
     /// character id -> what the DM shows only to that character's phones; replayed on connect
     shown_for: HashMap<String, String>,
@@ -702,7 +702,7 @@ pub async fn live_set_view(
     Ok(())
 }
 
-/// Stores a payload every player should see (combat order, content shown by the DM) under
+/// Stores a payload every player should see (the combat order) under
 /// `kind`, replacing the previous one, and pushes it to all connected phones. Late joiners
 /// get the latest payload of each kind when they connect.
 #[tauri::command]
@@ -722,8 +722,8 @@ pub async fn live_set_shared(
     Ok(())
 }
 
-/// Stores what the DM shows only to one character's phones and pushes it there. The payload
-/// has the same shape as the shared `shown` one; an empty item clears it.
+/// Stores the list of things the DM shows to one character's phones (the whole list each time,
+/// so an empty one clears it) and pushes it there.
 #[tauri::command]
 pub async fn live_set_shown_for(
     state: TauriState<'_, LiveState>,

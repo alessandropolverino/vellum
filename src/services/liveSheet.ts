@@ -10,6 +10,8 @@ import {
   type CharacterEntity,
   type CombatParticipant,
   type PcRuntimeStatus,
+  type ShareRef,
+  type ShownEntry,
 } from '../types/dnd';
 
 const ABILITY_KEYS: AbilityKey[] = ['str', 'dex', 'con', 'int', 'wis', 'cha'];
@@ -170,49 +172,56 @@ export function buildCombatPayload(
   };
 }
 
+/** One thing a player can see: what the phone needs to list and open it, nothing else. */
+export interface ShownItem {
+  title: string;
+  subtitle: string;
+  /** Image version, or null when there is no picture. */
+  icon: string | null;
+  /** Names the image on the live server. */
+  iconId: string;
+  /** Show the whole picture instead of a square crop. */
+  fit?: 'contain';
+}
+
 /**
  * A character the DM shows to the table. Only the name, a short role line and the portrait are
  * shared; statblocks, lore and notes stay on the DM's machine.
  */
-export function buildShownPayload(
-  character: CharacterEntity | null,
-  iconVersion: string | null
-) {
-  if (!character) return { type: 'shown', item: null };
+export function buildShownCharacter(
+  character: CharacterEntity,
+  iconVersion: string | null,
+  iconId: string
+): ShownItem {
   const subtitle =
     character.kind === 'pc'
       ? [character.classOrArchetype, character.levelOrCr].filter(Boolean).join(' · ')
       : character.playerOrRole || character.creatureType;
+  return { title: character.name, subtitle, icon: iconVersion, iconId };
+}
+
+/** An asset shown to players: its name, caption and image. */
+export function buildShownAsset(asset: Asset, imageVersion: string | null, iconId: string): ShownItem {
   return {
-    type: 'shown',
-    item: { title: character.name, subtitle, icon: iconVersion },
+    title: asset.name,
+    subtitle: asset.caption,
+    icon: imageVersion,
+    iconId,
+    fit: 'contain',
   };
 }
 
-/** A persisted entity the DM can show to players. Only stored characters and assets qualify. */
-export type ShareRef = { kind: 'character'; id: string } | { kind: 'asset'; id: string };
+export const shareKey = (ref: ShareRef) => `${ref.kind}:${ref.id}`;
 
-/** What is currently shown: to everyone (`targets: null`) or only to these characters' phones. */
-export interface ShareState {
-  ref: ShareRef;
-  targets: string[] | null;
-}
-
-export const EMPTY_SHOWN_PAYLOAD = JSON.stringify({ type: 'shown', item: null });
-
-/**
- * An asset shown to players: its name, caption and image. `iconId` names the image on the live
- * server and `fit` tells the phone to show the whole picture instead of a square crop.
- */
-export function buildAssetShownPayload(asset: Asset, imageVersion: string | null, iconId: string) {
+/** Everything one player can currently see, newest first. */
+export function buildShownPayload(
+  entries: Array<{ entry: ShownEntry; item: ShownItem }>,
+  characterId: string
+) {
   return {
     type: 'shown',
-    item: {
-      title: asset.name,
-      subtitle: asset.caption,
-      icon: imageVersion,
-      iconId,
-      fit: 'contain',
-    },
+    items: entries
+      .filter(({ entry }) => entry.targets === null || entry.targets.includes(characterId))
+      .map(({ entry, item }) => ({ ...item, key: shareKey(entry.ref), at: entry.shownAt })),
   };
 }

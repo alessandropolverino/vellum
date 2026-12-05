@@ -8,12 +8,10 @@ interface LiveJoinModalProps {
   live: LiveSessionApi;
   /** Characters players can pick on their phones (the active instance's party). */
   players: { id: string; name: string }[];
-  /** Name of the entity currently shown to players, if any. */
-  shownName: string | null;
   onClose: () => void;
 }
 
-export const LiveJoinModal: React.FC<LiveJoinModalProps> = ({ live, players, shownName, onClose }) => {
+export const LiveJoinModal: React.FC<LiveJoinModalProps> = ({ live, players, onClose }) => {
   const { tr } = useLanguage();
   const { desktop, info, joinUrl, tunnelStatus, tunnelUrl, tunnelError, clients, claimed, error, busy } = live;
   const [useTunnel, setUseTunnel] = useState(true);
@@ -177,19 +175,16 @@ export const LiveJoinModal: React.FC<LiveJoinModalProps> = ({ live, players, sho
                 <Presentation className="w-3.5 h-3.5" />
                 {tr('Show to players', 'Mostra ai giocatori')}
               </div>
-              {live.share ? (
+              {live.shown.length > 0 ? (
                 <div className="flex items-center justify-between gap-2 text-xs bg-stone-950 border border-amber-700/50 rounded-lg px-2 py-1.5">
                   <span className="truncate text-amber-200">
-                    {tr('Showing', 'In mostra')}: {shownName || '…'} ·{' '}
-                    {live.share.targets === null
-                      ? tr('everyone', 'tutti')
-                      : tr(`${live.share.targets.length} player(s)`, `${live.share.targets.length} giocatore/i`)}
+                    {tr(`${live.shown.length} item(s) shown`, `${live.shown.length} elemento/i in mostra`)}
                   </span>
                   <button
-                    onClick={() => live.stopShowing()}
+                    onClick={() => live.hideAll()}
                     className="shrink-0 px-2 py-0.5 rounded bg-stone-800 hover:bg-stone-700 text-stone-200"
                   >
-                    {tr('Stop', 'Nascondi')}
+                    {tr('Hide all', 'Nascondi tutto')}
                   </button>
                 </div>
               ) : (

@@ -4,6 +4,10 @@ All notable user-facing changes to Vellum are documented in this file.
 
 ## Unreleased
 
+## Windows 0.8.0 — 2026-12-05
+
+- App: several things can now be shown to players at once. A new **Shown** tab in the live session lists everything players can see, who sees it, and lets you hide each item or all of them. On their phones, players get a **Shown** tab to reopen anything after closing the popup, so a handout or an item given to them stays available. The list is saved with the session, and you can also give things to characters whose player is not connected.
+
 ## Windows 0.7.0 — 2026-12-05
 
 - App: new **Mixer** in the live session’s Sounds tab: set the overall volume and, for each sound playing, change its volume, pause and resume it, switch looping on or off, stop it and, for audio files, jump to any point. Volume and loop choices are kept for the next time you play that sound, until you close the app.

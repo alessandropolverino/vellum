@@ -61,6 +61,12 @@
       .tabs button { flex: 1; border: 0; background: transparent; color: var(--mu); display: flex; flex-direction: column; align-items: center; gap: 2px; font-size: 11px; padding: 6px 0; border-radius: 10px; }
       .tabs button .ic { font-size: 18px; line-height: 1; }
       .tabs button.on { color: var(--am); }
+      .tabs button { position: relative; }
+      .badge { position: absolute; top: 0; left: calc(50% + 6px); min-width: 16px; height: 16px; padding: 0 4px; border-radius: 99px; background: var(--am); color: #1c1917; font-size: 10px; font-style: normal; font-weight: 600; line-height: 16px; }
+      .thumb { width: 56px; height: 56px; border-radius: 10px; background: var(--s2); flex: none; overflow: hidden; display: flex; align-items: center; justify-content: center; font-size: 15px; color: var(--mu); }
+      .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+      .pick .grow { flex: 1; min-width: 0; overflow: hidden; }
+      .pick .grow small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .init { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 12px; border: 1px solid transparent; }
       .init.now { background: var(--s2); border-color: var(--am); }
       .init.down { opacity: .45; }
@@ -77,7 +83,7 @@
       .seg i { flex: 1; height: 4px; border-radius: 2px; background: var(--s2); }
       .seg i.on { background: var(--am); }
       .dim { position: fixed; inset: 0; background: rgba(0,0,0,.66); display: flex; align-items: flex-end; justify-content: center; z-index: 30; }
-      .sheetc { width: 100%; max-width: 520px; background: var(--s1); border-top: 1px solid var(--ln); border-radius: 24px 24px 0 0; padding: 14px 16px calc(18px + env(safe-area-inset-bottom)); display: flex; flex-direction: column; gap: 10px; }
+      .sheetc { width: 100%; max-width: 520px; max-height: 94vh; overflow-y: auto; background: var(--s1); border-top: 1px solid var(--ln); border-radius: 24px 24px 0 0; padding: 14px 16px calc(18px + env(safe-area-inset-bottom)); display: flex; flex-direction: column; gap: 10px; }
       .big-img { width: 100%; aspect-ratio: 1 / 1; max-height: 52vh; border-radius: 14px; background: var(--s2); overflow: hidden; display: flex; align-items: center; justify-content: center; font-size: 40px; color: var(--mu); }
       .big-img img { width: 100%; height: 100%; object-fit: cover; }
       .big-img.fit { aspect-ratio: auto; background: #000; }
@@ -120,12 +126,13 @@
       function t(en, it) { return IT ? it : en; }
       var KEY = "vellum.player." + SESSION;
       var NICK_KEY = "vellum.nickname";
+      var SEEN_KEY = "vellum.seen." + SESSION;
       var app = document.getElementById("app");
       var tabsHost = document.getElementById("tabs");
       var overHost = document.getElementById("over");
       var banner = document.getElementById("banner");
 
-      var S = { me: null, sheet: null, combat: null, shown: null, tab: "over", used: {}, open: {}, dismissed: null, wasMine: false };
+      var S = { me: null, sheet: null, combat: null, shown: [], tab: "over", used: {}, open: {}, seen: loadSeen(), viewing: null, wasMine: false };
 
       function el(tag, cls, text) {
         var n = document.createElement(tag);
@@ -139,6 +146,10 @@
       function stored() { try { return localStorage.getItem(KEY); } catch (_) { return null; } }
       function savedNick() { try { return localStorage.getItem(NICK_KEY) || ""; } catch (_) { return ""; } }
       function saveNick(v) { try { localStorage.setItem(NICK_KEY, v); } catch (_) {} }
+      function loadSeen() { try { return JSON.parse(localStorage.getItem(SEEN_KEY)) || {}; } catch (_) { return {}; } }
+      function seenId(it) { return it.key + "@" + it.at; }
+      function isNew(it) { return !S.seen[seenId(it)]; }
+      function markSeen(it) { S.seen[seenId(it)] = 1; try { localStorage.setItem(SEEN_KEY, JSON.stringify(S.seen)); } catch (_) {} }
       function setBanner(msg) { banner.hidden = !msg; banner.textContent = msg || ""; }
 
       function initials(name) {
@@ -163,7 +174,7 @@
       /* ---------- picker ---------- */
       var nickInput = null;
       function showPicker(message) {
-        S.sheet = null; S.combat = null; S.shown = null; S.me = null;
+        S.sheet = null; S.combat = null; S.shown = []; S.viewing = null; S.me = null;
         clearNode(tabsHost); clearNode(overHost); clearNode(app);
         add(app, el("h1", null, t("Join the table", "Unisciti al tavolo")));
         if (message) add(app, el("p", "sub", message));
@@ -425,6 +436,30 @@
         return f;
       }
 
+      /* ---------- shown by the DM: everything this player can currently see ---------- */
+      // The picture of a shown item, with its initials until (or unless) the image loads.
+      function picture(it, cls) {
+        var box = el("div", cls, initials(it.title));
+        if (it.icon) {
+          var im = document.createElement("img"); im.alt = "";
+          im.onload = function () { box.textContent = ""; box.appendChild(im); };
+          im.src = iconUrl(it.iconId, it.icon);
+        }
+        return box;
+      }
+      function viewShown() {
+        var f = document.createDocumentFragment();
+        f.appendChild(el("h1", null, t("Shown by the DM", "Mostrato dal master")));
+        S.shown.forEach(function (it) {
+          var b = el("button", "pick"), info = el("span", "grow");
+          add(info, el("b", null, it.title), it.subtitle ? el("small", null, it.subtitle) : null);
+          add(b, picture(it, "thumb"), info, isNew(it) ? el("span", "chip am", t("New", "Nuovo")) : null);
+          b.onclick = function () { S.viewing = it.key; renderShown(); };
+          f.appendChild(b);
+        });
+        return f;
+      }
+
       /* ---------- combat ---------- */
       var STATUS = {
         unhurt: [t("Unhurt", "Illeso"), "var(--gr)"],
@@ -512,6 +547,7 @@
         l.push(["over", "◉", t("Overview", "Scheda")], ["act", "✦", t("Actions", "Azioni")]);
         if (S.sheet && S.sheet.magic) l.push(["magic", "✧", t("Magic", "Magia")]);
         l.push(["gear", "▣", t("Gear", "Oggetti")], ["story", "❡", t("Story", "Storia")]);
+        if (S.shown.length) l.push(["shown", "◈", t("Shown", "Mostrati")]);
         return l;
       }
       function render() {
@@ -522,12 +558,14 @@
         clearNode(app);
         var c = S.sheet;
         var view = S.tab === "combat" && S.combat && S.combat.active ? viewCombat()
-          : S.tab === "act" ? viewActions(c) : S.tab === "magic" && c.magic ? viewMagic(c) : S.tab === "gear" ? viewGear(c) : S.tab === "story" ? viewStory(c) : viewOverview(c);
+          : S.tab === "act" ? viewActions(c) : S.tab === "magic" && c.magic ? viewMagic(c) : S.tab === "gear" ? viewGear(c) : S.tab === "story" ? viewStory(c) : S.tab === "shown" ? viewShown() : viewOverview(c);
         app.appendChild(view);
         clearNode(tabsHost);
         var bar = el("div", "tabs"), inner = el("div");
         tabs.forEach(function (x) {
           var b = el("button", S.tab === x[0] ? "on" : ""); add(b, el("span", "ic", x[1]), el("span", null, x[2]));
+          var fresh = x[0] === "shown" ? S.shown.filter(isNew).length : 0;
+          if (fresh) b.appendChild(el("i", "badge", fresh));
           b.onclick = function () { S.tab = x[0]; render(); window.scrollTo(0, 0); };
           inner.appendChild(b);
         });
@@ -535,22 +573,23 @@
         renderShown();
         window.scrollTo(0, y);
       }
+      // The popup: an item opened from the "Shown" tab, otherwise the latest one while still new.
       function renderShown() {
         clearNode(overHost);
-        var it = S.shown;
-        if (!it || S.dismissed === JSON.stringify(it)) return;
+        var latest = S.shown[0];
+        var it = S.viewing ? S.shown.filter(function (x) { return x.key === S.viewing; })[0] : null;
+        if (!it) { S.viewing = null; if (latest && isNew(latest)) it = latest; }
+        if (!it) return;
         var d = el("div", "dim"), sh = el("div", "sheetc");
         add(sh, el("span", "chip am", t("Shown by the DM", "Mostrato dal master")));
-        var img = el("div", "big-img" + (it.fit === "contain" ? " fit" : ""), it.fit === "contain" ? "" : initials(it.title));
-        if (it.icon) {
-          var im = document.createElement("img"); im.alt = "";
-          im.onload = function () { img.textContent = ""; img.appendChild(im); };
-          im.src = iconUrl(it.iconId || "shown", it.icon);
-        }
+        var img = picture(it, "big-img" + (it.fit === "contain" ? " fit" : ""));
+        if (it.fit === "contain") img.textContent = "";
         var cap = el("div"); add(cap, el("h1", null, it.title), it.subtitle ? el("p", "sub", it.subtitle) : null);
         var close = el("button", "gbtn", t("Close", "Chiudi"));
-        close.onclick = function () { S.dismissed = JSON.stringify(it); renderShown(); };
-        add(sh, it.fit === "contain" && !it.icon ? null : img, cap, close); d.appendChild(sh); overHost.appendChild(d);
+        close.onclick = function () { markSeen(it); S.viewing = null; render(); };
+        add(sh, it.fit === "contain" && !it.icon ? null : img, cap,
+          el("p", "note", t("You can reopen it any time from the Shown tab.", "Puoi riaprirlo quando vuoi dalla scheda Mostrati.")), close);
+        d.appendChild(sh); overHost.appendChild(d);
       }
       function onCombat(prev) {
         var mine = false;
@@ -579,7 +618,7 @@
           var m; try { m = JSON.parse(e.data); } catch (_) { return; }
           if (m.type === "sheet" && m.c) { S.sheet = m.c; render(); }
           else if (m.type === "combat") { var prev = S.combat; S.combat = m; onCombat(prev); render(); }
-          else if (m.type === "shown") { S.shown = m.item; if (!m.item) S.dismissed = null; render(); }
+          else if (m.type === "shown") { S.shown = m.items || []; render(); }
           else if (m.type === "released") { store(null); ws.onclose = null; setBanner(null); showPicker(t("The DM released your character.", "Il master ha liberato il tuo personaggio.")); }
         };
         ws.onclose = function () {

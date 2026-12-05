@@ -236,6 +236,14 @@ export function normalizeDatabase(raw: unknown): DndDatabase {
         pcStatus: typeof inst?.pcStatus === 'object' && inst?.pcStatus ? inst.pcStatus : {},
         timeline: Array.isArray(inst?.timeline) ? inst.timeline : [],
         activeCombat: inst?.activeCombat || null,
+        shown: Array.isArray(inst?.shown)
+          ? inst.shown.filter(
+              (e: any) =>
+                (e?.ref?.kind === 'character' || e?.ref?.kind === 'asset') &&
+                typeof e.ref.id === 'string' &&
+                (e.targets === null || Array.isArray(e.targets))
+            )
+          : [],
         startedAt: String(inst?.startedAt || new Date().toISOString()),
         lastPlayedAt: String(inst?.lastPlayedAt || new Date().toISOString()),
       }))

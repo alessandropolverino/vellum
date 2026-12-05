@@ -21,7 +21,7 @@ import { HomebreweryRenderer } from './HomebreweryRenderer';
 import { StatblockCard } from './StatblockCard';
 import { LevelUpModal } from './LevelUpModal';
 import { LiveJoinModal } from './LiveJoinModal';
-import { AssetPreviewCard, ShareToPlayersPanel } from './ShareToPlayersPanel';
+import { AssetPreviewCard, ShareToPlayersPanel, ShownToPlayersList } from './ShareToPlayersPanel';
 import { useLiveSession } from '../services/useLiveSession';
 import { InitiativeModal } from './InitiativeModal';
 import { DeathSavesPanel } from './DeathSavesPanel';
@@ -98,7 +98,7 @@ export const LiveSessionConsole: React.FC<LiveSessionConsoleProps> = ({
   const [, setAudioTick] = useState(0);
   const [centerTab, setCenterTab] = useState<'story' | 'combat'>('story');
   const [sideTab, setSideTab] = useState<
-    'scenes' | 'sheets' | 'party' | 'sounds' | 'log'
+    'scenes' | 'sheets' | 'shown' | 'party' | 'sounds' | 'log'
   >('scenes');
   const [hideDmNotes, setHideDmNotes] = useState(false);
   const [inspectedChar, setInspectedChar] = useState<CharacterEntity | null>(null);
@@ -235,7 +235,12 @@ export const LiveSessionConsole: React.FC<LiveSessionConsoleProps> = ({
       onSaveInstance(next);
       return next;
     },
-    assets
+    assets,
+    (inst, shown) => {
+      const next = { ...inst, shown, lastPlayedAt: new Date().toISOString() };
+      onSaveInstance(next);
+      return next;
+    }
   );
 
   const shareNames: Record<string, string> = Object.fromEntries(
@@ -244,12 +249,6 @@ export const LiveSessionConsole: React.FC<LiveSessionConsoleProps> = ({
       currentInstance?.pcStatus[id]?.customNameOverride || characters.find((c) => c.id === id)?.name || id,
     ])
   );
-  const shownName = live.share
-    ? live.share.ref.kind === 'asset'
-      ? assets.find((a) => a.id === live.share!.ref.id)?.name ?? null
-      : characters.find((c) => c.id === live.share!.ref.id)?.name ?? null
-    : null;
-
   if (!currentInstance) {
     return (
       <div className="p-12 text-center bg-stone-900 rounded-2xl border border-stone-800 space-y-4">
@@ -1363,11 +1362,12 @@ export const LiveSessionConsole: React.FC<LiveSessionConsoleProps> = ({
         {/* SIDE PANEL (4 cols): one tabbed panel instead of two side columns */}
         <div className="lg:col-span-4 space-y-3">
           {/* Side panel tabs */}
-          <div className="flex items-center gap-1">
+          <div className="flex flex-wrap items-center gap-1">
             {(
               [
                 ['scenes', tr('Scenes', 'Scene'), 0],
                 ['sheets', tr('Sheets', 'Schede'), sceneCharacters.length],
+                ['shown', tr('Shown', 'Mostrati'), live.shown.length],
                 ['party', tr('Party', 'Gruppo'), 0],
                 ['sounds', tr('Sounds', 'Suoni'), 0],
                 ['log', tr('Log', 'Diario'), currentInstance.timeline.length],
@@ -1416,6 +1416,19 @@ export const LiveSessionConsole: React.FC<LiveSessionConsoleProps> = ({
                 ))
               )}
             </div>
+          )}
+
+          {sideTab === 'shown' && (
+            <ShownToPlayersList
+              live={live}
+              characters={characters}
+              assets={assets}
+              characterNames={shareNames}
+              onOpen={(ref) => {
+                if (ref.kind === 'asset') setInspectedAsset(assets.find((a) => a.id === ref.id) ?? null);
+                else setInspectedChar(charMap.get(ref.id) ?? null);
+              }}
+            />
           )}
 
           {sideTab === 'scenes' && (
@@ -2252,7 +2265,6 @@ export const LiveSessionConsole: React.FC<LiveSessionConsoleProps> = ({
       {showJoinModal && (
         <LiveJoinModal
           live={live}
-          shownName={shownName}
           players={currentInstance.partyCharacterIds
             .map((id) => charMap.get(id))
             .filter((c): c is CharacterEntity => Boolean(c))
