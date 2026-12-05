@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { loadDb, saveDb, validateDb, getDbStats, backupDb, resolveDbPath } from './db.mjs';
+import { inlineImages } from './images.mjs';
 import { printJson, success, error, warn, info, c } from './output.mjs';
 
 export function handleDb(action, positionals, options) {
@@ -59,7 +60,7 @@ function showDbStats(options) {
 
 function validateDatabase(options) {
   const { db, dbPath } = loadDb(options);
-  const result = validateDb(db);
+  const result = validateDb(db, dbPath);
 
   if (options.json) {
     printJson(result);
@@ -101,9 +102,11 @@ function createDbBackup(options) {
 function exportDatabase(options) {
   const { db, dbPath } = loadDb(options);
   const output = options.output || options.file;
+  // The exported file carries the images, so it can be imported on another computer.
+  const portable = inlineImages(db, dbPath);
 
   if (output) {
-    fs.writeFileSync(path.resolve(output), JSON.stringify(db, null, 2), 'utf-8');
+    fs.writeFileSync(path.resolve(output), JSON.stringify(portable, null, 2), 'utf-8');
     if (options.json) {
       printJson({ exported: true, path: path.resolve(output) });
     } else {
@@ -111,7 +114,7 @@ function exportDatabase(options) {
     }
   } else {
     // Print directly
-    console.log(JSON.stringify(db, null, 2));
+    console.log(JSON.stringify(portable, null, 2));
   }
 }
 
@@ -162,6 +165,8 @@ function importDatabase(filePath, options) {
     if (!options.force) {
       info('Replacing entire database. Use --force to suppress this check.');
     }
+    // Keep the target's image storage even if the imported file predates it.
+    importedData.version = Math.max(importedData.version || 1, db.version || 1);
     saveDb(importedData, options);
 
     if (options.json) {

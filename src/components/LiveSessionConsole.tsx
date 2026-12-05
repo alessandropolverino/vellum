@@ -62,6 +62,7 @@ import {
   TrendingUp,
   QrCode,
 } from 'lucide-react';
+import { imageSrc } from '../services/imageMedia';
 
 interface LiveSessionConsoleProps {
   instances: PlayInstance[];
@@ -1551,7 +1552,7 @@ export const LiveSessionConsole: React.FC<LiveSessionConsoleProps> = ({
                       <div className="flex items-center gap-2 min-w-0">
                         {pc.portraitUrl && (
                           <img
-                            src={pc.portraitUrl}
+                            src={imageSrc(pc.portraitUrl)}
                             alt={pc.name}
                             className="w-7 h-7 rounded object-cover border border-amber-500/40 shrink-0"
                           />

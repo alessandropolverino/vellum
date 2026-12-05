@@ -12,6 +12,7 @@ import {
   getSavingThrowTotalBonus,
   getSkillTotalBonus,
 } from '../types/dnd';
+import { loadImageDataUrl } from './imageMedia';
 
 const COLOR_CRIMSON = rgb(0.345, 0.094, 0.051); // #58180D
 const COLOR_GOLD = rgb(0.72, 0.56, 0.25); // #B88F40
@@ -67,6 +68,7 @@ function wrapTextLines(
 async function tryEmbedPortrait(pdfDoc: PDFDocument, portraitUrl?: string) {
   if (!portraitUrl) return null;
   try {
+    portraitUrl = await loadImageDataUrl(portraitUrl);
     if (portraitUrl.startsWith('data:image/png')) {
       const base64 = portraitUrl.split(',')[1];
       const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));

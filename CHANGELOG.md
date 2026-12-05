@@ -4,6 +4,7 @@ All notable user-facing changes to Vellum are documented in this file.
 
 ## Unreleased
 
+- App: portraits and asset images are now saved as files in the `media/images` folder instead of inside the database, so saving and loading stay fast however many pictures you have. Existing images are moved automatically the first time you open the app, after a `premedia` backup of the old database that is never auto-deleted. JSON exports still contain the images; backups in the backups folder now refer to the media folder, so keep it when copying your data by hand. An older version of the app cannot display moved images.
 - App: fixed the desktop app freezing when adding or playing a long custom sound: the file is now saved in one binary transfer and played directly from disk, so a track over an hour long starts almost immediately. Stopping a sound while it is still loading no longer starts the built-in synthesizer instead, and a failed upload now shows an error.
 
 ## Windows 0.5.0 — 2026-12-05
