@@ -55,13 +55,15 @@ export const MentionPopup: React.FC<{
   labels: string[];
   onToggleLabel: (label: string) => void;
   onPick: (item: MentionItem) => void;
-}> = ({ kind, items, query, activeIndex, labels, onToggleLabel, onPick }) => {
+  /** Placement; by default anchored to the bottom of the source editor. */
+  className?: string;
+}> = ({ kind, items, query, activeIndex, labels, onToggleLabel, onPick, className = 'absolute left-3 right-3 bottom-3 z-20' }) => {
   const { tr } = useLanguage();
   const labelOptions = useMemo(() => collectLabels(items).slice(0, 12), [items]);
   const shown = useMemo(() => filterMentionItems(items, query, labels), [items, query, labels]);
   return (
     <div
-      className="absolute left-3 right-3 bottom-3 z-20 rounded-xl border border-amber-500/40 bg-stone-900 shadow-2xl text-xs"
+      className={`${className} rounded-xl border border-amber-500/40 bg-stone-900 shadow-2xl text-xs`}
       onMouseDown={(e) => e.preventDefault()}
     >
       <div className="flex items-center gap-2 px-3 py-2 border-b border-stone-800 text-stone-400">

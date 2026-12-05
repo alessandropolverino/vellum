@@ -8,6 +8,19 @@ import {
 import { soundboardEngine } from '../services/audioEngine';
 import { useLanguage } from '../i18n/LanguageContext';
 import { StatblockCard } from './StatblockCard';
+import { EditableText } from './EditableText';
+import { PageMenuConfig } from './PageMenu';
+import { useConfirmDelete } from './ConfirmDialog';
+import { MentionItem, SlashEntry, buildMentionItems } from '../services/mentions';
+import {
+  deleteTableColumn,
+  deleteTableRow,
+  insertTableColumn,
+  insertTableRow,
+  moveBlock,
+  placeBlock,
+  tableCells,
+} from '../services/pageBlocks';
 import {
   Volume2,
   Swords,
@@ -17,7 +30,19 @@ import {
   BookOpen,
   EyeOff,
   Square,
+  ArrowUp,
+  ArrowDown,
+  Trash2,
+  Pencil,
 } from 'lucide-react';
+
+/** Where the user last had the caret while editing the rendered page (source coordinates). */
+export interface PageCaret {
+  line: number;
+  column: number;
+  /** Last line of the enclosing block: block snippets go after it. */
+  blockEnd: number;
+}
 
 interface HomebreweryRendererProps {
   markdown: string;
@@ -32,7 +57,35 @@ interface HomebreweryRendererProps {
   onSelectCharacter?: (char: CharacterEntity) => void;
   onStartEncounter?: (encounter: EncounterPreset) => void;
   onLogReadAloud?: (excerpt: string) => void;
+  /** When set, the page text can be edited in place. `picked`: the tag just chosen from a menu. */
+  onChangeMarkdown?: (markdown: string, picked?: MentionItem) => void;
+  /** Entries of the "/" menu while editing the page. */
+  slashEntries?: SlashEntry[];
+  /** Offer to create an encounter, placed after this line when saved. */
+  onNewEncounter?: (afterLine: number) => void;
+  onEditEncounter?: (encounterId: string) => void;
+  /** null: lines moved, the last reported position no longer points at the same text. */
+  onCaretChange?: (caret: PageCaret | null) => void;
 }
+
+interface BlockEdit {
+  as: React.ComponentProps<typeof EditableText>['as'];
+  /** First and last source line (inclusive) replaced by the edited text. */
+  start: number;
+  end?: number;
+  blockEnd?: number;
+  prefix?: string;
+  className?: string;
+  /** What Enter does: new paragraph, or a new line of the same kind. */
+  enter: 'paragraph' | 'line';
+  isDraft?: boolean;
+}
+
+/** Source after a block takes `markdown`, and the last line of its enclosing block. */
+type BlockCommit = (markdown: string) => { next: string[]; blockEnd: number };
+
+const barButton =
+  'inline-flex items-center gap-1 rounded border border-[#58180D]/30 bg-[#fdf7e7] px-1.5 py-0.5 text-[#58180D] hover:bg-[#58180D] hover:text-amber-100 disabled:opacity-35 disabled:pointer-events-none cursor-pointer';
 
 export const HomebreweryRenderer: React.FC<HomebreweryRendererProps> = ({
   markdown,
@@ -46,9 +99,22 @@ export const HomebreweryRenderer: React.FC<HomebreweryRendererProps> = ({
   onSelectCharacter,
   onStartEncounter,
   onLogReadAloud,
+  onChangeMarkdown,
+  onCaretChange,
+  slashEntries = [],
+  onNewEncounter,
+  onEditEncounter,
 }) => {
   const { tr } = useLanguage();
+  const confirmDelete = useConfirmDelete();
   const [, setAudioTick] = useState(0);
+  const editing = !!onChangeMarkdown;
+  // Line of a just-created empty block, and line that should receive focus.
+  const [draftLine, setDraftLine] = useState<number | null>(null);
+  const [focus, setFocus] = useState<{ line: number; slot: number; at: number } | null>(null);
+  const setFocusLine = (line: number) => setFocus({ line, slot: 0, at: 0 });
+  // Table cell the row / column buttons act on.
+  const [activeCell, setActiveCell] = useState<{ table: number; row: number; col: number } | null>(null);
 
   useEffect(() => {
     return soundboardEngine.subscribe(() => setAudioTick((t) => t + 1));
@@ -67,7 +133,24 @@ export const HomebreweryRenderer: React.FC<HomebreweryRendererProps> = ({
 
   // Render inline formatting: **bold**, *italic*, `code`, @sfx[id], @npc[id]
   const renderInline = (text: string, keyPrefix: string): React.ReactNode[] => {
-    const tokenRegex = /(@sfx\[[^\]]+\]|@asset\[[^\]]+\]|@npc\[[^\]]+\]|\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`)/g;
+    const nodes = renderTokens(text, keyPrefix);
+    if (!editing) return nodes;
+    // In edit mode a @token chip is one indivisible character that keeps its source.
+    const parts = text.split(tokenRegex);
+    return nodes.map((node, idx) =>
+      node && parts[idx].startsWith('@') ? (
+        <span key={`${keyPrefix}-md-${idx}`} contentEditable={false} data-md={parts[idx]}>
+          {node}
+        </span>
+      ) : (
+        node
+      )
+    );
+  };
+
+  const tokenRegex = /(@sfx\[[^\]]+\]|@asset\[[^\]]+\]|@npc\[[^\]]+\]|\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`)/g;
+
+  const renderTokens = (text: string, keyPrefix: string): React.ReactNode[] => {
     const parts = text.split(tokenRegex);
 
     return parts.map((part, idx) => {
@@ -190,6 +273,207 @@ export const HomebreweryRenderer: React.FC<HomebreweryRendererProps> = ({
 
   // Parse block-level structures
   const lines = markdown.replace(/\r\n/g, '\n').split('\n');
+
+  const writeLines = (next: string[], picked?: MentionItem) => {
+    if (next.length !== lines.length) onCaretChange?.(null);
+    onChangeMarkdown?.(next.join('\n'), picked);
+  };
+
+  /** Replace lines start..end; with no replacement also collapse the blank line left behind. */
+  const replaceLines = (start: number, end: number, replacement: string[]) => {
+    const next = [...lines];
+    next.splice(start, end - start + 1, ...replacement);
+    if (!replacement.length && start > 0 && !next[start - 1]?.trim() && !next[start]?.trim()) {
+      next.splice(start - 1, 1);
+    }
+    writeLines(next);
+  };
+
+  const mentionSources = { characters, sfxCatalog, assets, encounters };
+
+  /**
+   * "/" and "@type[" for one editable block. Statblocks and encounters need a line of their
+   * own: a plain paragraph is split around them, any other block gets them after it.
+   */
+  const pageMenu = (block: {
+    start: number;
+    slot?: number;
+    isParagraph: boolean;
+    commit: BlockCommit;
+  }): PageMenuConfig => {
+    const { start, slot = 0, isParagraph, commit } = block;
+    const insertBlock = (content: string[], before: string, after: string, picked?: MentionItem) => {
+      setDraftLine(null);
+      if (isParagraph) {
+        const parts = [before.trim() ? [before.trim()] : null, content, after.trim() ? [after.trim()] : null];
+        const replacement = parts
+          .filter((p): p is string[] => !!p)
+          .flatMap((p, n) => (n ? ['', ...p] : p));
+        const rest = [...lines.slice(0, start), ...lines.slice(start + 1)];
+        writeLines(placeBlock(rest, start - 1, replacement), picked);
+      } else {
+        const { next, blockEnd } = commit(`${before}${after}`.trim());
+        writeLines(placeBlock(next, blockEnd, content), picked);
+      }
+    };
+    return {
+      entries: onNewEncounter
+        ? [...slashEntries, { id: 'new-encounter', label: tr('New encounter…', 'Nuovo incontro…') }]
+        : slashEntries,
+      itemsFor: (kind) => buildMentionItems(kind, mentionSources),
+      onPick: (item, before, after) => {
+        const token = `@${item.kind}[${item.ref}]`;
+        if (item.kind === 'statblock' || item.kind === 'encounter') {
+          insertBlock([token], before, after, item);
+          return;
+        }
+        setDraftLine(null);
+        writeLines(commit(`${before}${token}${after}`).next, item);
+        setFocus({ line: start, slot, at: before.length + token.length });
+      },
+      onEntry: (entry, before, after) => {
+        if (entry.snippet) {
+          insertBlock(entry.snippet.replace(/^\n+|\n+$/g, '').split('\n'), before, after);
+          return;
+        }
+        setDraftLine(null);
+        const { next, blockEnd } = commit(`${before}${after}`.trim());
+        writeLines(next);
+        onNewEncounter?.(blockEnd);
+      },
+    };
+  };
+
+  /** Move and delete buttons of a whole block, plus whatever is specific to it. */
+  const blockBar = (start: number, end: number, label: string, extra?: React.ReactNode, confirm?: string) => (
+    <div className="mb-1 flex flex-wrap items-center gap-1 font-sans text-[11px] opacity-70 hover:opacity-100 focus-within:opacity-100">
+      <span className="mr-1 font-bold uppercase tracking-wider text-[#58180D]/70">{label}</span>
+      {extra}
+      <span className="ml-auto" />
+      {([-1, 1] as const).map((direction) => {
+        const moved = moveBlock(lines, start, direction);
+        const title = direction < 0 ? tr('Move up', 'Sposta su') : tr('Move down', 'Sposta giù');
+        return (
+          <button
+            key={direction}
+            type="button"
+            title={title}
+            aria-label={`${title}: ${label}`}
+            disabled={!moved}
+            onClick={() => {
+              if (!moved) return;
+              onCaretChange?.(null);
+              setActiveCell(null);
+              writeLines(moved);
+            }}
+            className={barButton}
+          >
+            {direction < 0 ? <ArrowUp className="w-3 h-3" /> : <ArrowDown className="w-3 h-3" />}
+          </button>
+        );
+      })}
+      <button
+        type="button"
+        title={tr('Remove from the page', 'Rimuovi dalla pagina')}
+        aria-label={`${tr('Remove from the page', 'Rimuovi dalla pagina')}: ${label}`}
+        onClick={async () => {
+          if (confirm && !(await confirmDelete(confirm))) return;
+          onCaretChange?.(null);
+          setActiveCell(null);
+          replaceLines(start, end, []);
+        }}
+        className={barButton}
+      >
+        <Trash2 className="w-3 h-3" />
+      </button>
+    </div>
+  );
+
+  /** Select that swaps the reference of a standalone @statblock / @encounter line. */
+  const refSelect = (kind: 'statblock' | 'encounter', at: number, current: string) => {
+    const items = buildMentionItems(kind, mentionSources);
+    return (
+      <select
+        value={current}
+        onChange={(e) => replaceLines(at, at, [`@${kind}[${e.target.value}]`])}
+        aria-label={kind === 'statblock' ? tr('Creature', 'Creatura') : tr('Encounter', 'Incontro')}
+        className="max-w-[14rem] rounded border border-[#58180D]/30 bg-[#fdf7e7] px-1 py-0.5 text-[#2b170e]"
+      >
+        {!items.some((it) => it.ref === current) && <option value={current}>{current}</option>}
+        {items.map((it) => (
+          <option key={it.id} value={it.ref}>
+            {it.name}
+          </option>
+        ))}
+      </select>
+    );
+  };
+
+  const editable = (key: string, edit: BlockEdit, children: React.ReactNode) => {
+    const { start, end = start, prefix = '', enter, isDraft } = edit;
+    const commit: BlockCommit = (md) => {
+      const replacement = md ? [prefix + md] : [];
+      const next = [...lines];
+      next.splice(start, end - start + 1, ...replacement);
+      return { next, blockEnd: (edit.blockEnd ?? end) - (end - start + 1) + replacement.length };
+    };
+    // Headings print their text verbatim, so tags make no sense there.
+    const menu = edit.as.startsWith('h')
+      ? undefined
+      : pageMenu({ start, isParagraph: !prefix && edit.blockEnd === undefined && enter === 'paragraph', commit });
+    return (
+      <EditableText
+        key={key}
+        as={edit.as}
+        className={edit.className}
+        isDraft={isDraft}
+        placeholder={isDraft ? tr('Write here…', 'Scrivi qui…') : undefined}
+        menu={menu}
+        focusAt={focus && focus.line === start && focus.slot === 0 ? focus.at : undefined}
+        onAutoFocused={() => setFocus(null)}
+        onCaret={(before) =>
+          onCaretChange?.({
+            line: end > start ? end : start,
+            column: end > start ? lines[end].length : prefix.length + before.length,
+            blockEnd: edit.blockEnd ?? end,
+          })
+        }
+        onCommit={(md) => {
+          setDraftLine(null);
+          replaceLines(start, end, md ? [prefix + md] : []);
+        }}
+        onSplit={(before, after) => {
+          // Enter on an empty list item leaves the list.
+          if (isDraft && !before && !after) {
+            if (!prefix) return;
+            replaceLines(start, end, ['', '']);
+            setDraftLine(start + 1);
+            setFocusLine(start + 1);
+            return;
+          }
+          const gap = enter === 'paragraph' ? [''] : [];
+          const nextPrefix = enter === 'line' ? prefix : '';
+          const newLine = start + 1 + gap.length;
+          replaceLines(start, end, [before ? prefix + before : '', ...gap, nextPrefix + after]);
+          setDraftLine(after ? null : newLine);
+          setFocusLine(newLine);
+        }}
+      >
+        {children}
+      </EditableText>
+    );
+  };
+
+  /** The empty block created by Enter or "add paragraph" has no Markdown to parse yet. */
+  const isDraftAt = (idx: number) => editing && idx === draftLine && /^\s*(-\s*)?$/.test(lines[idx] ?? 'x');
+  const draftPrefix = (idx: number) => (lines[idx].trim().startsWith('-') ? '- ' : '');
+
+  const appendParagraph = () => {
+    const next = markdown.trim() ? [...lines, ...(lines[lines.length - 1].trim() ? ['', ''] : [''])] : [''];
+    writeLines(next);
+    setDraftLine(next.length - 1);
+    setFocusLine(next.length - 1);
+  };
   const elements: React.ReactNode[] = [];
 
   let i = 0;
@@ -198,6 +482,26 @@ export const HomebreweryRenderer: React.FC<HomebreweryRendererProps> = ({
   while (i < lines.length) {
     const line = lines[i];
     const trimmed = line.trim();
+
+    if (isDraftAt(i)) {
+      const list = !!draftPrefix(i);
+      elements.push(
+        editable(
+          `draft-${i}`,
+          {
+            as: 'p',
+            start: i,
+            prefix: draftPrefix(i),
+            enter: list ? 'line' : 'paragraph',
+            isDraft: true,
+            className: `my-2.5 text-[16.5px] leading-relaxed ${list ? 'pl-4 before:content-["•_"]' : ''}`,
+          },
+          null
+        )
+      );
+      i++;
+      continue;
+    }
 
     if (!trimmed) {
       i++;
@@ -213,7 +517,12 @@ export const HomebreweryRenderer: React.FC<HomebreweryRendererProps> = ({
         blockLines.push(lines[i]);
         i++;
       }
+      const blockEnd = Math.min(i, lines.length - 1);
+      const firstLine = i - blockLines.length;
+      const opener = firstLine - 1;
       i++; // skip closing :::
+      const boxBar = (label: string) =>
+        editing && blockBar(opener, blockEnd, label, undefined, `“${label}”`)
 
       if (!isReadAloud && hideDmNotes) {
         continue;
@@ -223,9 +532,10 @@ export const HomebreweryRenderer: React.FC<HomebreweryRendererProps> = ({
 
       if (isReadAloud) {
         elements.push(
+          <div key={`block-${i}`} className="my-4">
+          {boxBar(tr('Read-aloud box', 'Box Read-Aloud'))}
           <div
-            key={`block-${i}`}
-            className="my-4 relative bg-[#f6ebd1] border-y-2 border-x border-[#58180D] px-5 py-4 shadow-md rounded-sm"
+            className="relative bg-[#f6ebd1] border-y-2 border-x border-[#58180D] px-5 py-4 shadow-md rounded-sm"
           >
             {/* Corner ornaments */}
             <div className="absolute -top-1 -left-1 w-2.5 h-2.5 bg-[#58180D] rotate-45" />
@@ -249,17 +559,39 @@ export const HomebreweryRenderer: React.FC<HomebreweryRendererProps> = ({
               )}
             </div>
             <div className="italic text-[#2b170e] text-[16px] leading-relaxed space-y-2">
-              {rawText.split('\n\n').map((p, pIdx) => (
-                <p key={pIdx}>{renderInline(p, `ra-${i}-${pIdx}`)}</p>
-              ))}
+              {blockLines
+                .reduce<{ start: number; end: number; text: string }[]>((paragraphs, bLine, bIdx) => {
+                  const at = firstLine + bIdx;
+                  const last = paragraphs[paragraphs.length - 1];
+                  if (isDraftAt(at)) paragraphs.push({ start: at, end: at, text: '' });
+                  else if (!bLine.trim()) return paragraphs;
+                  else if (last && last.end === at - 1 && last.text) {
+                    last.end = at;
+                    last.text += `\n${bLine.trim()}`;
+                  } else paragraphs.push({ start: at, end: at, text: bLine.trim() });
+                  return paragraphs;
+                }, [])
+                .map((p) =>
+                  editing ? (
+                    editable(
+                      `ra-${p.start}`,
+                      { as: 'p', start: p.start, end: p.end, blockEnd, enter: 'paragraph', isDraft: !p.text },
+                      renderInline(p.text, `ra-${p.start}`)
+                    )
+                  ) : (
+                    <p key={p.start}>{renderInline(p.text, `ra-${p.start}`)}</p>
+                  )
+                )}
             </div>
+          </div>
           </div>
         );
       } else {
         elements.push(
+          <div key={`block-${i}`} className="my-4">
+          {boxBar(tr('DM note box', 'Box Nota DM'))}
           <div
-            key={`block-${i}`}
-            className="my-4 bg-[#efe0bb]/90 border-l-4 border-[#58180D] px-4 py-3 rounded-r shadow-sm text-sm text-[#2b170e]"
+            className="bg-[#efe0bb]/90 border-l-4 border-[#58180D] px-4 py-3 rounded-r shadow-sm text-sm text-[#2b170e]"
           >
             <div className="flex items-center gap-1.5 text-xs font-sans font-bold uppercase tracking-wider text-[#58180D] mb-1">
               <EyeOff className="w-3.5 h-3.5" />
@@ -268,18 +600,33 @@ export const HomebreweryRenderer: React.FC<HomebreweryRendererProps> = ({
             <div className="space-y-1.5 leading-relaxed">
               {blockLines.map((bLine, bIdx) => {
                 const bt = bLine.trim();
-                if (!bt) return null;
-                if (bt.startsWith('- ')) {
+                const at = firstLine + bIdx;
+                const draft = isDraftAt(at);
+                if (!bt && !draft) return null;
+                const bullet = draft ? !!draftPrefix(at) : bt.startsWith('- ');
+                const text = draft ? '' : bullet ? bt.slice(2) : bt;
+                const content = renderInline(text, `dmn-${i}-${bIdx}`);
+                const edit: BlockEdit = {
+                  as: bullet ? 'span' : 'p',
+                  start: at,
+                  blockEnd,
+                  prefix: bullet ? '- ' : '',
+                  enter: 'line',
+                  isDraft: draft,
+                  className: bullet ? 'flex-1' : '',
+                };
+                if (bullet) {
                   return (
                     <div key={bIdx} className="flex items-start gap-2 pl-1">
                       <span className="text-[#58180D] font-bold">•</span>
-                      <span>{renderInline(bt.slice(2), `dmn-${i}-${bIdx}`)}</span>
+                      {editing ? editable(`dm-${at}`, edit, content) : <span>{content}</span>}
                     </div>
                   );
                 }
-                return <p key={bIdx}>{renderInline(bt, `dmn-${i}-${bIdx}`)}</p>;
+                return editing ? editable(`dm-${at}`, edit, content) : <p key={bIdx}>{content}</p>;
               })}
             </div>
+          </div>
           </div>
         );
       }
@@ -290,11 +637,30 @@ export const HomebreweryRenderer: React.FC<HomebreweryRendererProps> = ({
     if (trimmed.startsWith('@encounter[') && trimmed.endsWith(']')) {
       const encId = trimmed.slice(11, -1).trim();
       const enc = encMap.get(encId);
+      const at = i;
       i++;
+      const bar =
+        editing &&
+        blockBar(
+          at,
+          at,
+          tr('Encounter', 'Incontro'),
+          <>
+            {refSelect('encounter', at, encId)}
+            {enc && onEditEncounter && (
+              <button type="button" onClick={() => onEditEncounter(enc.id)} className={barButton}>
+                <Pencil className="w-3 h-3" /> {tr('Edit', 'Modifica')}
+              </button>
+            )}
+          </>
+        );
       if (!enc) {
         elements.push(
-          <div key={`enc-${i}`} className="my-3 p-3 bg-red-100 border border-red-400 text-red-900 text-xs rounded">
-            {tr('Encounter not found:', 'Incontro non trovato:')} <code>{encId}</code>
+          <div key={`enc-${i}`} className="my-3">
+            {bar}
+            <div className="p-3 bg-red-100 border border-red-400 text-red-900 text-xs rounded">
+              {tr('Encounter not found:', 'Incontro non trovato:')} <code>{encId}</code>
+            </div>
           </div>
         );
         continue;
@@ -308,9 +674,10 @@ export const HomebreweryRenderer: React.FC<HomebreweryRendererProps> = ({
         enc.difficulty === 'Mortale';
 
       elements.push(
+        <div key={`enc-${i}`} className="my-5">
+        {bar}
         <div
-          key={`enc-${i}`}
-          className="my-5 rounded border-2 border-[#58180D] bg-gradient-to-br from-[#f8ecd1] to-[#edd8ab] p-4 shadow-lg font-sans text-[#2b170e]"
+          className="rounded border-2 border-[#58180D] bg-gradient-to-br from-[#f8ecd1] to-[#edd8ab] p-4 shadow-lg font-sans text-[#2b170e]"
         >
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#58180D]/30 pb-2.5">
             <div>
@@ -381,6 +748,7 @@ export const HomebreweryRenderer: React.FC<HomebreweryRendererProps> = ({
             })}
           </div>
         </div>
+        </div>
       );
       continue;
     }
@@ -389,11 +757,32 @@ export const HomebreweryRenderer: React.FC<HomebreweryRendererProps> = ({
     if (trimmed.startsWith('@statblock[') && trimmed.endsWith(']')) {
       const charId = trimmed.slice(11, -1).trim();
       const ch = charMap.get(charId);
+      const at = i;
       i++;
-      if (ch) {
+      if (ch || editing) {
         elements.push(
           <div key={`sb-${i}`} className="my-4">
-            <StatblockCard character={ch} compact />
+            {editing &&
+              blockBar(
+                at,
+                at,
+                'Statblock',
+                <>
+                  {refSelect('statblock', at, charId)}
+                  {ch && onSelectCharacter && (
+                    <button type="button" onClick={() => onSelectCharacter(ch)} className={barButton}>
+                      {tr('Open sheet', 'Apri scheda')}
+                    </button>
+                  )}
+                </>
+              )}
+            {ch ? (
+              <StatblockCard character={ch} compact />
+            ) : (
+              <div className="p-3 bg-red-100 border border-red-400 text-red-900 text-xs rounded font-sans">
+                {tr('Character not found:', 'Personaggio non trovato:')} <code>{charId}</code>
+              </div>
+            )}
           </div>
         );
       }
@@ -403,6 +792,7 @@ export const HomebreweryRenderer: React.FC<HomebreweryRendererProps> = ({
     // 4. Markdown Table (| ... |)
     if (trimmed.startsWith('|') && trimmed.endsWith('|')) {
       const tableLines: string[] = [];
+      const tableStart = i;
       while (i < lines.length && lines[i].trim().startsWith('|')) {
         tableLines.push(lines[i].trim());
         i++;
@@ -419,16 +809,112 @@ export const HomebreweryRenderer: React.FC<HomebreweryRendererProps> = ({
             .map((c) => c.trim())
         );
 
+        const cell = (as: 'th' | 'td', at: number, col: number, text: string, className: string, content: React.ReactNode) => {
+          const key = `cell-${at}-${col}`;
+          if (!editing) {
+            const Tag = as;
+            return <Tag key={key} className={className}>{content}</Tag>;
+          }
+          const cells = tableLines[at - tableStart].split('|');
+          const tableEnd = tableStart + tableLines.length - 1;
+          const commit: BlockCommit = (md) => {
+            const row = [...cells];
+            row[col + 1] = ` ${md.replace(/\|/g, '/')} `;
+            const next = [...lines];
+            next[at] = row.join('|');
+            return { next, blockEnd: tableEnd };
+          };
+          return (
+            <EditableText
+              key={key}
+              as={as}
+              className={`min-w-[3rem] ${className}`}
+              // Headers print their text verbatim, so tags make no sense there.
+              menu={as === 'td' ? pageMenu({ start: at, slot: col, isParagraph: false, commit }) : undefined}
+              focusAt={focus && focus.line === at && focus.slot === col ? focus.at : undefined}
+              onAutoFocused={() => setFocus(null)}
+              onFocused={() => setActiveCell({ table: tableStart, row: at - tableStart, col })}
+              onCaret={(before) =>
+                onCaretChange?.({
+                  line: at,
+                  column: lines[at].indexOf('|') + cells.slice(0, col + 1).join('|').length + 2 + before.length,
+                  blockEnd: tableEnd,
+                })
+              }
+              onCommit={(md) => writeLines(commit(md).next)}
+            >
+              {content}
+            </EditableText>
+          );
+        };
+
+        const width = headers.length;
+        const selected = activeCell?.table === tableStart && activeCell.col < width ? activeCell : null;
+        const rewriteTable = (table: string[], focusOn?: { row: number; col: number }) => {
+          onCaretChange?.(null);
+          replaceLines(tableStart, tableStart + tableLines.length - 1, table);
+          if (focusOn) setFocus({ line: tableStart + focusOn.row, slot: focusOn.col, at: 0 });
+        };
+        const tableButtons = (
+          <>
+            <button
+              type="button"
+              onClick={() => {
+                const after = Math.max(selected ? selected.row : tableLines.length - 1, 1);
+                rewriteTable(insertTableRow(tableLines, after), { row: after + 1, col: selected?.col ?? 0 });
+              }}
+              className={barButton}
+            >
+              + {tr('Row', 'Riga')}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const at = selected ? selected.col + 1 : width;
+                rewriteTable(insertTableColumn(tableLines, at), { row: 0, col: at });
+              }}
+              className={barButton}
+            >
+              + {tr('Column', 'Colonna')}
+            </button>
+            <button
+              type="button"
+              disabled={!selected || selected.row < 2 || selected.row >= tableLines.length}
+              title={tr('Delete the row of the selected cell', 'Elimina la riga della cella selezionata')}
+              onClick={() => {
+                setActiveCell(null);
+                rewriteTable(deleteTableRow(tableLines, selected!.row));
+              }}
+              className={barButton}
+            >
+              − {tr('Row', 'Riga')}
+            </button>
+            <button
+              type="button"
+              disabled={!selected || width < 2}
+              title={tr('Delete the column of the selected cell', 'Elimina la colonna della cella selezionata')}
+              onClick={() => {
+                setActiveCell(null);
+                rewriteTable(deleteTableColumn(tableLines, selected!.col));
+              }}
+              className={barButton}
+            >
+              − {tr('Column', 'Colonna')}
+            </button>
+          </>
+        );
+
         elements.push(
-          <div key={`tbl-${i}`} className="my-4 overflow-x-auto rounded border border-[#58180D]/30 shadow-sm">
+          <div key={`tbl-${i}`} className="my-4">
+          {editing &&
+            blockBar(tableStart, i - 1, tr('Table', 'Tabella'), tableButtons, tr('this table', 'questa tabella'))}
+          <div className="overflow-x-auto rounded border border-[#58180D]/30 shadow-sm">
             <table className="w-full text-left border-collapse text-sm">
               <thead>
                 <tr className="bg-[#58180D] text-amber-100 font-header text-xs uppercase tracking-wider">
-                  {headers.map((h, hIdx) => (
-                    <th key={hIdx} className="py-2 px-3 border-b border-[#58180D]">
-                      {h}
-                    </th>
-                  ))}
+                  {headers.map((h, hIdx) =>
+                    cell('th', tableStart, hIdx, h, 'py-2 px-3 border-b border-[#58180D]', h)
+                  )}
                 </tr>
               </thead>
               <tbody>
@@ -437,15 +923,21 @@ export const HomebreweryRenderer: React.FC<HomebreweryRendererProps> = ({
                     key={rIdx}
                     className={rIdx % 2 === 0 ? 'bg-[#e5efd9]/75 text-[#2b170e]' : 'bg-[#fdf7e7] text-[#2b170e]'}
                   >
-                    {row.map((cell, cIdx) => (
-                      <td key={cIdx} className="py-1.5 px-3 border-b border-[#58180D]/10">
-                        {renderInline(cell, `tbl-${i}-${rIdx}-${cIdx}`)}
-                      </td>
-                    ))}
+                    {row.map((value, cIdx) =>
+                      cell(
+                        'td',
+                        tableStart + 2 + rIdx,
+                        cIdx,
+                        value,
+                        'py-1.5 px-3 border-b border-[#58180D]/10',
+                        renderInline(value, `tbl-${i}-${rIdx}-${cIdx}`)
+                      )
+                    )}
                   </tr>
                 ))}
               </tbody>
             </table>
+          </div>
           </div>
         );
         continue;
@@ -454,52 +946,64 @@ export const HomebreweryRenderer: React.FC<HomebreweryRendererProps> = ({
 
     // 5. Headings (#, ##, ###, ####)
     if (trimmed.startsWith('# ')) {
+      const className = 'font-header text-2xl md:text-3xl font-extrabold text-[#58180D] uppercase tracking-wide border-b-2 border-[#c9ad6a] pb-1.5 mt-2 mb-4';
+      const text = trimmed.slice(2);
       elements.push(
-        <h1
-          key={`h1-${i}`}
-          className="font-header text-2xl md:text-3xl font-extrabold text-[#58180D] uppercase tracking-wide border-b-2 border-[#c9ad6a] pb-1.5 mt-2 mb-4"
-        >
-          {trimmed.slice(2)}
-        </h1>
+        editing ? (
+          editable(`h1-${i}`, { as: 'h1', start: i, prefix: '# ', enter: 'paragraph', className }, text)
+        ) : (
+          <h1 key={`h1-${i}`} className={className}>
+            {text}
+          </h1>
+        )
       );
       i++;
       continue;
     }
 
     if (trimmed.startsWith('## ')) {
+      const className = 'font-header text-xl md:text-2xl font-bold text-[#58180D] uppercase tracking-wide border-b border-[#58180D] pb-1 mt-5 mb-2.5';
+      const text = trimmed.slice(3);
       elements.push(
-        <h2
-          key={`h2-${i}`}
-          className="font-header text-xl md:text-2xl font-bold text-[#58180D] uppercase tracking-wide border-b border-[#58180D] pb-1 mt-5 mb-2.5"
-        >
-          {trimmed.slice(3)}
-        </h2>
+        editing ? (
+          editable(`h2-${i}`, { as: 'h2', start: i, prefix: '## ', enter: 'paragraph', className }, text)
+        ) : (
+          <h2 key={`h2-${i}`} className={className}>
+            {text}
+          </h2>
+        )
       );
       i++;
       continue;
     }
 
     if (trimmed.startsWith('### ')) {
+      const className = 'font-header text-lg font-bold text-[#58180D] border-b border-[#c9ad6a]/80 pb-0.5 mt-4 mb-2';
+      const text = trimmed.slice(4);
       elements.push(
-        <h3
-          key={`h3-${i}`}
-          className="font-header text-lg font-bold text-[#58180D] border-b border-[#c9ad6a]/80 pb-0.5 mt-4 mb-2"
-        >
-          {trimmed.slice(4)}
-        </h3>
+        editing ? (
+          editable(`h3-${i}`, { as: 'h3', start: i, prefix: '### ', enter: 'paragraph', className }, text)
+        ) : (
+          <h3 key={`h3-${i}`} className={className}>
+            {text}
+          </h3>
+        )
       );
       i++;
       continue;
     }
 
     if (trimmed.startsWith('#### ')) {
+      const className = 'font-header text-base font-bold text-[#58180D] mt-3 mb-1.5';
+      const text = trimmed.slice(5);
       elements.push(
-        <h4
-          key={`h4-${i}`}
-          className="font-header text-base font-bold text-[#58180D] mt-3 mb-1.5"
-        >
-          {trimmed.slice(5)}
-        </h4>
+        editing ? (
+          editable(`h4-${i}`, { as: 'h4', start: i, prefix: '#### ', enter: 'paragraph', className }, text)
+        ) : (
+          <h4 key={`h4-${i}`} className={className}>
+            {text}
+          </h4>
+        )
       );
       i++;
       continue;
@@ -508,15 +1012,24 @@ export const HomebreweryRenderer: React.FC<HomebreweryRendererProps> = ({
     // 6. Unordered List (- item)
     if (trimmed.startsWith('- ')) {
       const listItems: string[] = [];
-      while (i < lines.length && lines[i].trim().startsWith('- ')) {
+      const listStart = i;
+      while (i < lines.length && lines[i].trim().startsWith('- ') && !isDraftAt(i)) {
         listItems.push(lines[i].trim().slice(2));
         i++;
       }
       elements.push(
         <ul key={`ul-${i}`} className="my-2.5 space-y-1.5 pl-4 list-disc marker:text-[#58180D] text-[16px] leading-relaxed">
-          {listItems.map((li, lIdx) => (
-            <li key={lIdx}>{renderInline(li, `li-${i}-${lIdx}`)}</li>
-          ))}
+          {listItems.map((li, lIdx) => {
+            const content = renderInline(li, `li-${i}-${lIdx}`);
+            const at = listStart + lIdx;
+            const prefix = `${/^\s*/.exec(lines[at])![0]}- `;
+            const blockEnd = listStart + listItems.length - 1;
+            return editing ? (
+              editable(`li-${at}`, { as: 'li', start: at, blockEnd, prefix, enter: 'line' }, content)
+            ) : (
+              <li key={lIdx}>{content}</li>
+            );
+          })}
         </ul>
       );
       continue;
@@ -525,22 +1038,25 @@ export const HomebreweryRenderer: React.FC<HomebreweryRendererProps> = ({
     // 7. Standard Paragraph (with D&D drop-cap on the first narrative paragraph)
     const isPureTokenLine =
       (trimmed.startsWith('@sfx[') || trimmed.startsWith('@asset[') || trimmed.startsWith('@npc[')) && trimmed.length < 60;
-    const useDropCap = !firstParagraphRendered && !isPureTokenLine && trimmed.length > 50;
+    const useDropCap = !editing && !firstParagraphRendered && !isPureTokenLine && trimmed.length > 50;
     if (useDropCap) {
       firstParagraphRendered = true;
     }
 
+    const className = `my-2.5 text-[16.5px] leading-relaxed text-[#2b170e] ${
+      useDropCap
+        ? 'first-letter:float-left first-letter:font-header first-letter:text-5xl first-letter:leading-none first-letter:pr-2.5 first-letter:font-extrabold first-letter:text-[#58180D]'
+        : ''
+    }`;
+    const content = renderInline(trimmed, `p-${i}`);
     elements.push(
-      <p
-        key={`p-${i}`}
-        className={`my-2.5 text-[16.5px] leading-relaxed text-[#2b170e] ${
-          useDropCap
-            ? 'first-letter:float-left first-letter:font-header first-letter:text-5xl first-letter:leading-none first-letter:pr-2.5 first-letter:font-extrabold first-letter:text-[#58180D]'
-            : ''
-        }`}
-      >
-        {renderInline(trimmed, `p-${i}`)}
-      </p>
+      editing ? (
+        editable(`p-${i}`, { as: 'p', start: i, enter: 'paragraph', className }, content)
+      ) : (
+        <p key={`p-${i}`} className={className}>
+          {content}
+        </p>
+      )
     );
     i++;
   }
@@ -555,6 +1071,15 @@ export const HomebreweryRenderer: React.FC<HomebreweryRendererProps> = ({
         }`}
       >
         {elements}
+        {editing && (
+          <button
+            type="button"
+            onClick={appendParagraph}
+            className="mt-3 w-full rounded border border-dashed border-[#58180D]/30 py-1.5 font-sans text-xs text-[#58180D]/70 hover:border-[#58180D] hover:text-[#58180D]"
+          >
+            + {tr('Add paragraph', 'Aggiungi paragrafo')}
+          </button>
+        )}
       </div>
       <div className="px-8 py-2 bg-[#f3e5c2] border-t border-[#c9ad6a]/60 flex items-center justify-between text-[11px] font-header text-[#58180D]/80 uppercase tracking-widest">
         <span>{tr('Vellum • Dungeon Master Edition', 'Vellum • Edizione Dungeon Master')}</span>

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AdventureBlueprint,
   AdventureScene,
@@ -10,7 +10,8 @@ import {
 } from '../types/dnd';
 import { useLanguage } from '../i18n/LanguageContext';
 import { useConfirmDelete } from './ConfirmDialog';
-import { HomebreweryRenderer } from './HomebreweryRenderer';
+import { HomebreweryRenderer, PageCaret } from './HomebreweryRenderer';
+import { storageRepository } from '../services/storageRepository';
 import { StatblockCard } from './StatblockCard';
 import { LabelChips, LabelEditor, LabelOption } from './Labels';
 import { MentionBrowser, MentionPopup } from './MentionPicker';
@@ -18,11 +19,13 @@ import { collectLabels } from '../services/labels';
 import {
   MentionItem,
   MentionKind,
+  SlashEntry,
   applyMention,
   buildMentionItems,
   filterMentionItems,
   findOpenMention,
 } from '../services/mentions';
+import { placeBlock } from '../services/pageBlocks';
 import { AssetPreviewCard } from './ShareToPlayersPanel';
 import {
   BookOpen,
@@ -31,6 +34,7 @@ import {
   Columns,
   Eye,
   Edit3,
+  PenLine,
   Volume2,
   Swords,
   UserCheck,
@@ -49,12 +53,47 @@ import {
 } from 'lucide-react';
 
 type DockTab = 'sfx' | 'npc' | 'asset' | 'encounter';
-interface SlashEntry {
-  id: string;
-  label: string;
-  snippet?: string;
-  kind?: MentionKind;
-}
+type ViewMode = 'split' | 'preview' | 'editor' | 'page-edit';
+
+/**
+ * The rendered page next to the source. It follows the typing at low priority, so a long
+ * scene never delays the characters appearing in the editor.
+ */
+const DeferredPreview: React.FC<React.ComponentProps<typeof HomebreweryRenderer>> = (props) => {
+  const markdown = useDeferredValue(props.markdown);
+  const latest = useRef(props);
+  latest.current = props;
+  // Callbacks are read through the ref so that a new identity alone does not re-render the page.
+  return useMemo(
+    () => (
+      <HomebreweryRenderer
+        {...latest.current}
+        markdown={markdown}
+        onSelectAsset={(a) => latest.current.onSelectAsset?.(a)}
+        onSelectCharacter={(c) => latest.current.onSelectCharacter?.(c)}
+        onStartEncounter={(e) => latest.current.onStartEncounter?.(e)}
+      />
+    ),
+    [markdown, props.characters, props.sfxCatalog, props.assets, props.encounters, props.twoColumns]
+  );
+};
+
+const DeferredPreviewOrEditor: React.FC<
+  React.ComponentProps<typeof HomebreweryRenderer> & { editing: boolean }
+> = ({ editing, onChangeMarkdown, onCaretChange, slashEntries, onNewEncounter, onEditEncounter, ...props }) =>
+  editing ? (
+    // Editing needs the current source: a deferred copy could be overwritten with stale lines.
+    <HomebreweryRenderer
+      {...props}
+      onChangeMarkdown={onChangeMarkdown}
+      onCaretChange={onCaretChange}
+      slashEntries={slashEntries}
+      onNewEncounter={onNewEncounter}
+      onEditEncounter={onEditEncounter}
+    />
+  ) : (
+    <DeferredPreview {...props} />
+  );
 
 interface AdventureStudioViewProps {
   adventures: AdventureBlueprint[];
@@ -99,7 +138,7 @@ export const AdventureStudioView: React.FC<AdventureStudioViewProps> = ({
   const [selectedSceneId, setSelectedSceneId] = useState<string>(
     currentAdventure?.scenes[0]?.id || ''
   );
-  const [viewMode, setViewMode] = useState<'split' | 'preview' | 'editor'>('split');
+  const [viewMode, setViewMode] = useState<ViewMode>('split');
   const [twoColumns, setTwoColumns] = useState(false);
   const [newMenuOpen, setNewMenuOpen] = useState(false);
   const [showDetails, setShowDetails] = useState(false);
@@ -120,12 +159,16 @@ export const AdventureStudioView: React.FC<AdventureStudioViewProps> = ({
   const [newCampDesc, setNewCampDesc] = useState('');
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const pageCaretRef = useRef<PageCaret | null>(null);
+  // Line of the edited page after which a new encounter goes once saved.
+  const encounterAfterRef = useRef<number | null>(null);
 
   useEffect(() => {
     setCaret(-1);
     setSlash(null);
     setDismissedAt(null);
     setMentionLabels([]);
+    pageCaretRef.current = null;
   }, [selectedSceneId]);
 
   const handleCreateAdventure = (type: 'oneshot' | 'campaign_module') => {
@@ -173,7 +216,11 @@ export const AdventureStudioView: React.FC<AdventureStudioViewProps> = ({
     const handleKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
-        if (currentAdventure) onSaveAdventure(currentAdventure);
+        const focused = document.activeElement as HTMLElement | null;
+        // A block of the rendered page commits its text on blur; saving the stale copy would undo it.
+        if (focused?.isContentEditable) focused.blur();
+        else if (currentAdventure) onSaveAdventure(currentAdventure);
+        void storageRepository.flushPendingSave();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
@@ -218,7 +265,10 @@ export const AdventureStudioView: React.FC<AdventureStudioViewProps> = ({
   const saveBadge = (
     <button
       type="button"
-      onClick={() => onSaveAdventure(currentAdventure)}
+      onClick={() => {
+        onSaveAdventure(currentAdventure);
+        void storageRepository.flushPendingSave();
+      }}
       title={
         lastSaveInfo
           ? `${lastSaveInfo} — ${tr('Click to save again (Ctrl+S)', 'Clicca per salvare nuovamente (Ctrl+S)')}`
@@ -272,6 +322,20 @@ export const AdventureStudioView: React.FC<AdventureStudioViewProps> = ({
     if (!currentScene) return;
     const el = textareaRef.current;
     const currentText = currentScene.homebreweryMarkdown;
+    const pageCaret = viewMode === 'page-edit' ? pageCaretRef.current : null;
+    if (pageCaret) {
+      const lines = currentText.replace(/\r\n/g, '\n').split('\n');
+      // Boxes and tables go after the current block; inline tokens at the caret.
+      const isBlock = snippet.startsWith('\n');
+      const at = Math.min(isBlock ? pageCaret.blockEnd : pageCaret.line, lines.length - 1);
+      const column = isBlock ? lines[at].length : Math.min(pageCaret.column, lines[at].length);
+      // A caret past the end means the committed line lost the space typed before it.
+      const gap = !isBlock && pageCaret.column > lines[at].length ? ' ' : '';
+      lines[at] = lines[at].slice(0, column) + gap + snippet + lines[at].slice(column);
+      pageCaretRef.current = null;
+      updateScene({ homebreweryMarkdown: lines.join('\n'), ...patch });
+      return;
+    }
     if (!el) {
       updateScene({ homebreweryMarkdown: `${currentText}\n\n${snippet}`, ...patch });
       return;
@@ -516,8 +580,10 @@ export const AdventureStudioView: React.FC<AdventureStudioViewProps> = ({
         ? allDockItems
         : [];
 
-  const startNewEncounter = () => {
+  const startNewEncounter = (afterLine?: number) => {
     if (!currentScene) return;
+    encounterAfterRef.current =
+      afterLine ?? (viewMode === 'page-edit' ? (pageCaretRef.current?.blockEnd ?? null) : null);
     setEditingEncounter({
       id: `enc-${Date.now()}`,
       name: tr('New Scene Encounter', 'Nuovo Incontro di Scena'),
@@ -807,6 +873,7 @@ export const AdventureStudioView: React.FC<AdventureStudioViewProps> = ({
                     ['editor', <Edit3 key="e" className="w-3.5 h-3.5" />, tr('Source', 'Codice')],
                     ['split', <Columns key="s" className="w-3.5 h-3.5" />, 'Split'],
                     ['preview', <Eye key="p" className="w-3.5 h-3.5" />, tr('Page', 'Pagina')],
+                    ['page-edit', <PenLine key="w" className="w-3.5 h-3.5" />, tr('Edit page', 'Modifica pagina')],
                   ] as const
                 ).map(([mode, icon, label]) => (
                   <button
@@ -828,7 +895,7 @@ export const AdventureStudioView: React.FC<AdventureStudioViewProps> = ({
                 viewMode === 'split' ? 'grid-cols-1 xl:grid-cols-2' : 'grid-cols-1'
               }`}
             >
-              {viewMode !== 'preview' && (
+              {(viewMode === 'editor' || viewMode === 'split') && (
                 <div className="relative min-h-0 flex flex-col bg-stone-950 border border-stone-800 rounded-xl overflow-hidden">
                   {/* Floating insert bar */}
                   <div className="absolute right-3 top-2 z-10 flex items-center gap-1 rounded-lg border border-amber-500/30 bg-stone-900/95 p-1 shadow-lg opacity-40 hover:opacity-100 focus-within:opacity-100 transition-opacity">
@@ -925,7 +992,46 @@ export const AdventureStudioView: React.FC<AdventureStudioViewProps> = ({
 
               {viewMode !== 'editor' && (
                 <div className="min-h-0 overflow-y-auto pr-1">
-                  <HomebreweryRenderer
+                  {viewMode === 'page-edit' && (
+                    <div className="sticky top-0 z-10 mb-2 flex flex-wrap items-center gap-1 rounded-lg border border-amber-500/30 bg-stone-900/95 p-1.5 text-xs shadow-lg">
+                      {(
+                        [
+                          [snippets.readAloud, BookOpen, tr('Read-aloud box', 'Box Read-Aloud')],
+                          [snippets.dmNote, FileText, tr('DM note box', 'Box Nota DM')],
+                          [snippets.table, Table, tr('5e table', 'Tabella 5e')],
+                        ] as const
+                      ).map(([snippet, Icon, label]) => (
+                        <button
+                          key={label}
+                          type="button"
+                          onClick={() => insertSnippet(snippet)}
+                          title={label}
+                          className="p-1.5 rounded hover:bg-stone-800 text-stone-300"
+                        >
+                          <Icon className="w-3.5 h-3.5" />
+                        </button>
+                      ))}
+                      <span className="px-1 text-stone-500">
+                        {tr(
+                          'Click the text to edit · / insert · @npc[ pick · Enter new block · Ctrl+B / Ctrl+I · Esc cancel',
+                          'Clicca sul testo per modificarlo · / inserisci · @npc[ scegli · Invio nuovo blocco · Ctrl+B / Ctrl+I · Esc annulla'
+                        )}
+                      </span>
+                    </div>
+                  )}
+                  <DeferredPreviewOrEditor
+                    key={currentScene.id}
+                    editing={viewMode === 'page-edit'}
+                    onChangeMarkdown={(md, picked) =>
+                      updateScene({ homebreweryMarkdown: md, ...(picked ? pinSfxPatch(picked) : {}) })
+                    }
+                    slashEntries={slashEntries}
+                    onNewEncounter={startNewEncounter}
+                    onEditEncounter={(id) => {
+                      const enc = currentScene.encounters.find((e) => e.id === id);
+                      if (enc) setEditingEncounter(structuredClone(enc));
+                    }}
+                    onCaretChange={(c) => (pageCaretRef.current = c)}
                     markdown={currentScene.homebreweryMarkdown}
                     characters={characters}
                     sfxCatalog={sfxCatalog}
@@ -1004,7 +1110,7 @@ export const AdventureStudioView: React.FC<AdventureStudioViewProps> = ({
                     toolbarExtra={
                       dockTab === 'encounter' ? (
                         <button
-                          onClick={startNewEncounter}
+                          onClick={() => startNewEncounter()}
                           className="px-2 py-1 rounded bg-red-900/50 hover:bg-red-800 text-amber-100 font-bold"
                         >
                           {tr('+ Encounter', '+ Incontro')}
@@ -1311,7 +1417,10 @@ export const AdventureStudioView: React.FC<AdventureStudioViewProps> = ({
 
             <div className="flex justify-end gap-2 pt-3 border-t border-stone-800">
               <button
-                onClick={() => setEditingEncounter(null)}
+                onClick={() => {
+                  encounterAfterRef.current = null;
+                  setEditingEncounter(null);
+                }}
                 className="px-3 py-1.5 rounded bg-stone-800 text-stone-300 font-semibold"
               >
                 {tr('Cancel', 'Annulla')}
@@ -1327,12 +1436,19 @@ export const AdventureStudioView: React.FC<AdventureStudioViewProps> = ({
                   const hasToken = currentScene.homebreweryMarkdown.includes(
                     `@encounter[${editingEncounter.id}]`
                   );
+                  const token = `@encounter[${editingEncounter.id}]`;
+                  const after = encounterAfterRef.current;
                   updateScene({
                     encounters: nextEncs,
                     homebreweryMarkdown: hasToken
                       ? currentScene.homebreweryMarkdown
-                      : `${currentScene.homebreweryMarkdown}\n\n@encounter[${editingEncounter.id}]\n`,
+                      : after === null
+                        ? `${currentScene.homebreweryMarkdown}\n\n${token}\n`
+                        : placeBlock(currentScene.homebreweryMarkdown.replace(/\r\n/g, '\n').split('\n'), after, [
+                            token,
+                          ]).join('\n'),
                   });
+                  encounterAfterRef.current = null;
                   setEditingEncounter(null);
                 }}
                 className="px-4 py-1.5 rounded bg-amber-600 hover:bg-amber-500 text-stone-950 font-bold"

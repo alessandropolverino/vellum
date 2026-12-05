@@ -20,6 +20,14 @@ export interface MentionItem {
   ref: string;
 }
 
+/** An entry of the "/" menu: a box snippet, a mention kind to pick, or an action. */
+export interface SlashEntry {
+  id: string;
+  label: string;
+  snippet?: string;
+  kind?: MentionKind;
+}
+
 export interface OpenMention {
   kind: MentionKind;
   /** Index of the `@`. */
