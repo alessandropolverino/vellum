@@ -403,8 +403,8 @@ export const DataBackupModal: React.FC<DataBackupModalProps> = ({
               {tr('Dedicated Media Storage (3–5 min audio):', 'Cartella Media Dedicata (audio 3–5 min):')}
             </span>{' '}
             {tr(
-              'Custom sound effects, music tracks, and portraits are stored directly in your local "media/audio/" folder. This keeps database backups ultra-lightweight and lightning fast with zero memory bloat.',
-              'I brani musicali personalizzati, gli effetti sonori e i ritratti vengono salvati direttamente nella cartella locale "media/audio/". Questo mantiene i backup del database ultra-leggeri, istantanei e privi di sovraccarico.'
+              'Custom sound effects and music tracks are stored as files in your local "media/audio/" folder, portraits and asset images in "media/images/". The database stays small and fast; keep the "media" folder together with your backups.',
+              'I brani musicali e gli effetti sonori personalizzati vengono salvati come file nella cartella locale "media/audio/", i ritratti e le immagini degli asset in "media/images/". Il database resta piccolo e veloce; conserva la cartella "media" insieme ai backup.'
             )}
           </div>
         </div>
