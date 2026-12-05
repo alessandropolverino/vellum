@@ -2,18 +2,56 @@ import { SfxItem, SynthPresetId } from '../types/dnd';
 import { storageRepository } from './storageRepository';
 
 interface ActiveTrack {
-  sfxId: string;
-  name: string;
+  item: SfxItem;
   loop: boolean;
+  volume: number; // track level, before the master volume
+  paused: boolean;
+  isFile: boolean;
+  canPause: boolean;
+  canLoop: boolean;
   stopFn: () => void;
-  setVolumeFn: (vol: number) => void;
+  applyVolumeFn: () => void;
+  setPausedFn: (paused: boolean) => void;
+  setLoopFn: (loop: boolean) => void;
+  seekFn: (seconds: number) => void;
+  progressFn: () => TrackProgress | null;
 }
+
+export interface TrackProgress {
+  current: number;
+  duration: number;
+}
+
+export type TrackState = Pick<
+  ActiveTrack,
+  'item' | 'loop' | 'volume' | 'paused' | 'isFile' | 'canPause' | 'canLoop'
+>;
+
+/** Live adjustments to a sound, kept until the app closes or the catalog defaults change. */
+interface TrackOverride {
+  baseVolume: number;
+  baseLoop: boolean;
+  volume: number;
+  loop: boolean;
+}
+
+// Synth presets that keep sounding until stopped, with their length when not looping.
+const CONTINUOUS_PRESET_MS: Partial<Record<SynthPresetId, number>> = {
+  tavern_hearth: 4000,
+  rain_storm: 4000,
+  dungeon_wind: 4000,
+  crypt_whispers: 4500,
+  combat_drums: 3200,
+};
+
+const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
 
 class SoundboardEngine {
   private ctx: AudioContext | null = null;
   private activeTracks: Map<string, ActiveTrack> = new Map();
   private listeners: Set<() => void> = new Set();
   private masterVolume = 0.85;
+  private overrides: Map<string, TrackOverride> = new Map();
 
   private getContext(): AudioContext {
     if (!this.ctx) {
@@ -43,12 +81,69 @@ class SoundboardEngine {
     return Array.from(this.activeTracks.keys());
   }
 
+  getTracks(): TrackState[] {
+    return Array.from(this.activeTracks.values());
+  }
+
+  getProgress(sfxId: string): TrackProgress | null {
+    return this.activeTracks.get(sfxId)?.progressFn() ?? null;
+  }
+
+  private getSettings(item: SfxItem): { volume: number; loop: boolean } {
+    const o = this.overrides.get(item.id);
+    if (o && o.baseVolume === item.defaultVolume && o.baseLoop === item.loop) {
+      return { volume: o.volume, loop: o.loop };
+    }
+    return { volume: item.defaultVolume, loop: item.loop };
+  }
+
+  private remember({ item, volume, loop }: ActiveTrack) {
+    this.overrides.set(item.id, {
+      baseVolume: item.defaultVolume,
+      baseLoop: item.loop,
+      volume,
+      loop,
+    });
+  }
+
+  setTrackVolume(sfxId: string, vol: number) {
+    const track = this.activeTracks.get(sfxId);
+    if (!track) return;
+    track.volume = clamp01(vol);
+    track.applyVolumeFn();
+    this.remember(track);
+    this.notify();
+  }
+
+  setTrackLoop(sfxId: string, loop: boolean) {
+    const track = this.activeTracks.get(sfxId);
+    if (!track || !track.canLoop) return;
+    track.loop = loop;
+    track.setLoopFn(loop);
+    this.remember(track);
+    this.notify();
+  }
+
+  setPaused(sfxId: string, paused: boolean) {
+    const track = this.activeTracks.get(sfxId);
+    if (!track || !track.canPause || track.paused === paused) return;
+    track.paused = paused;
+    track.setPausedFn(paused);
+    this.notify();
+  }
+
+  seek(sfxId: string, seconds: number) {
+    this.activeTracks.get(sfxId)?.seekFn(seconds);
+    this.notify();
+  }
+
   getMasterVolume(): number {
     return this.masterVolume;
   }
 
   setMasterVolume(vol: number) {
-    this.masterVolume = Math.max(0, Math.min(1, vol));
+    this.masterVolume = clamp01(vol);
+    this.activeTracks.forEach((track) => track.applyVolumeFn());
     this.notify();
   }
 
@@ -79,21 +174,56 @@ class SoundboardEngine {
 
   play(item: SfxItem) {
     // If looping track is already active, toggle it off; if one-shot, restart it
-    if (this.activeTracks.has(item.id)) {
+    const active = this.activeTracks.get(item.id);
+    if (active) {
       this.stop(item.id);
-      if (item.loop) return;
+      if (active.loop) return;
     }
 
-    const effectiveVolume = item.defaultVolume * this.masterVolume;
+    const { volume, loop } = this.getSettings(item);
 
     // 1. If user provided a custom audio file URL / DataURL / media protocol, play via HTMLAudioElement
     if (item.customAudioUrl && item.customAudioUrl.trim().length > 0) {
+      let audio: HTMLAudioElement | null = null;
+      const level = () => clamp01(track.volume * this.masterVolume);
+      const fallback = (err: unknown) => {
+        // Stopping a track that is still buffering also rejects play(): no fallback then.
+        if (!isCurrent() || track.paused) return;
+        console.warn('Errore riproduzione file audio custom, fallback su synth:', err);
+        track.stopFn();
+        this.playProceduralSynth(item, track.volume, track.loop);
+      };
       const track: ActiveTrack = {
-        sfxId: item.id,
-        name: item.name,
-        loop: item.loop,
-        stopFn: () => {},
-        setVolumeFn: () => {},
+        item,
+        loop,
+        volume,
+        paused: false,
+        isFile: true,
+        canPause: true,
+        canLoop: true,
+        stopFn: () => {
+          if (!audio) return;
+          audio.pause();
+          audio.currentTime = 0;
+        },
+        applyVolumeFn: () => {
+          if (audio) audio.volume = level();
+        },
+        setPausedFn: (paused) => {
+          if (!audio) return;
+          if (paused) audio.pause();
+          else audio.play().catch(fallback);
+        },
+        setLoopFn: (next) => {
+          if (audio) audio.loop = next;
+        },
+        seekFn: (seconds) => {
+          if (audio) audio.currentTime = seconds;
+        },
+        progressFn: () =>
+          audio && Number.isFinite(audio.duration) && audio.duration > 0
+            ? { current: audio.currentTime, duration: audio.duration }
+            : null,
       };
       this.activeTracks.set(item.id, track);
       this.notify();
@@ -103,35 +233,22 @@ class SoundboardEngine {
 
       storageRepository.resolveAudioUrl(item.customAudioUrl).then((resolvedUrl) => {
         if (!isCurrent()) return;
-        const audio = new Audio(resolvedUrl);
-        audio.loop = item.loop;
-        audio.volume = Math.max(0, Math.min(1, effectiveVolume));
+        audio = new Audio(resolvedUrl);
+        audio.loop = track.loop;
+        audio.volume = level();
         audio.onended = () => {
-          if (!item.loop && isCurrent()) {
+          if (!track.loop && isCurrent()) {
             this.activeTracks.delete(item.id);
             this.notify();
           }
         };
-        audio.play().catch((err) => {
-          // Stopping a track that is still buffering also rejects play(): no fallback then.
-          if (!isCurrent()) return;
-          console.warn('Errore riproduzione file audio custom, fallback su synth:', err);
-          this.playProceduralSynth(item, effectiveVolume);
-        });
-
-        track.stopFn = () => {
-          audio.pause();
-          audio.currentTime = 0;
-        };
-        track.setVolumeFn = (v) => {
-          audio.volume = Math.max(0, Math.min(1, v * this.masterVolume));
-        };
+        if (!track.paused) audio.play().catch(fallback);
       });
       return;
     }
 
     // 2. Built-in procedural Web Audio synthesizer
-    this.playProceduralSynth(item, effectiveVolume);
+    this.playProceduralSynth(item, volume, loop);
   }
 
   private createNoiseBuffer(ctx: AudioContext, seconds = 3): AudioBuffer {
@@ -144,10 +261,10 @@ class SoundboardEngine {
     return buffer;
   }
 
-  private playProceduralSynth(item: SfxItem, volume: number) {
+  private playProceduralSynth(item: SfxItem, volume: number, loop: boolean) {
     const ctx = this.getContext();
     const masterGain = ctx.createGain();
-    masterGain.gain.setValueAtTime(Math.max(0.01, volume), ctx.currentTime);
+    masterGain.gain.setValueAtTime(clamp01(volume * this.masterVolume), ctx.currentTime);
     masterGain.connect(ctx.destination);
 
     let stopped = false;
@@ -155,14 +272,24 @@ class SoundboardEngine {
 
     const registerCleanup = (fn: () => void) => cleanupFns.push(fn);
 
+    let finishTimer: number | undefined;
+    registerCleanup(() => window.clearTimeout(finishTimer));
     const finishOneShot = (durationMs: number) => {
-      const timer = window.setTimeout(() => {
+      window.clearTimeout(finishTimer);
+      finishTimer = window.setTimeout(() => {
         if (!stopped) {
+          teardown();
           this.activeTracks.delete(item.id);
           this.notify();
         }
       }, durationMs);
-      registerCleanup(() => window.clearTimeout(timer));
+    };
+    const teardown = () => {
+      stopped = true;
+      cleanupFns.forEach((fn) => fn());
+      try {
+        masterGain.disconnect();
+      } catch {}
     };
 
     const preset: SynthPresetId = item.synthPreset || 'thunder_clap';
@@ -209,7 +336,6 @@ class SoundboardEngine {
         }, preset === 'rain_storm' ? 450 : 280);
 
         registerCleanup(() => window.clearInterval(interval));
-        if (!item.loop) finishOneShot(4000);
         break;
       }
 
@@ -245,7 +371,6 @@ class SoundboardEngine {
             lfo.stop();
           } catch {}
         });
-        if (!item.loop) finishOneShot(4500);
         break;
       }
 
@@ -276,7 +401,6 @@ class SoundboardEngine {
         }, 320);
 
         registerCleanup(() => window.clearInterval(interval));
-        if (!item.loop) finishOneShot(3200);
         break;
       }
 
@@ -445,21 +569,40 @@ class SoundboardEngine {
       }
     }
 
-    this.activeTracks.set(item.id, {
-      sfxId: item.id,
-      name: item.name,
-      loop: item.loop,
-      stopFn: () => {
-        stopped = true;
-        cleanupFns.forEach((fn) => fn());
-        try {
-          masterGain.disconnect();
-        } catch {}
+    const durationMs = CONTINUOUS_PRESET_MS[preset];
+    const continuous = durationMs !== undefined;
+    if (continuous && !loop) finishOneShot(durationMs);
+
+    const track: ActiveTrack = {
+      item,
+      loop: continuous && loop,
+      volume,
+      paused: false,
+      isFile: false,
+      // Short effects cannot be paused or looped.
+      canPause: continuous,
+      canLoop: continuous,
+      stopFn: teardown,
+      applyVolumeFn: () => {
+        masterGain.gain.setValueAtTime(clamp01(track.volume * this.masterVolume), ctx.currentTime);
       },
-      setVolumeFn: (v) => {
-        masterGain.gain.setValueAtTime(Math.max(0.01, v * this.masterVolume), ctx.currentTime);
+      setPausedFn: (paused) => {
+        if (paused) {
+          teardown();
+          return;
+        }
+        // A synth ambience has no position: resuming builds it again.
+        this.playProceduralSynth(item, track.volume, track.loop);
       },
-    });
+      setLoopFn: (next) => {
+        if (track.paused) return;
+        if (next) window.clearTimeout(finishTimer);
+        else if (durationMs !== undefined) finishOneShot(durationMs);
+      },
+      seekFn: () => {},
+      progressFn: () => null,
+    };
+    this.activeTracks.set(item.id, track);
 
     this.notify();
   }
