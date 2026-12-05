@@ -36,13 +36,13 @@ import {
   isInstantDeath,
 } from '../services/deathSaves';
 import { soundboardEngine } from '../services/audioEngine';
+import { AudioMixer } from './AudioMixer';
 import { downloadOfficialCharacterPdf } from '../services/pdfExporter';
 import {
   Play,
   Square,
   Swords,
   Volume2,
-  VolumeX,
   CheckCircle2,
   BookOpen,
   ScrollText,
@@ -1695,6 +1695,8 @@ export const LiveSessionConsole: React.FC<LiveSessionConsoleProps> = ({
 
           {sideTab === 'sounds' && (
             <div className="space-y-4">
+          <AudioMixer />
+
           {/* 2. Scene Quick SFX Soundboard */}
           <div className="bg-stone-900/90 border border-amber-500/30 rounded-xl p-3.5 space-y-2.5">
             <div className="flex items-center justify-between">
@@ -1702,14 +1704,6 @@ export const LiveSessionConsole: React.FC<LiveSessionConsoleProps> = ({
                 <Volume2 className="w-4 h-4 text-amber-400" />{' '}
                 {tr('Scene SFX', 'SFX di Scena')} ({currentScene.code})
               </span>
-              {soundboardEngine.getActiveTrackIds().length > 0 && (
-                <button
-                  onClick={() => soundboardEngine.stopAll()}
-                  className="text-[10px] px-2 py-0.5 rounded bg-red-900 text-amber-100 font-bold flex items-center gap-1"
-                >
-                  <VolumeX className="w-3 h-3" /> Stop
-                </button>
-              )}
             </div>
 
             {sceneSfxItems.length === 0 ? (
