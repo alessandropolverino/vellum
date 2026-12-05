@@ -4,6 +4,8 @@ All notable user-facing changes to Vellum are documented in this file.
 
 ## Unreleased
 
+- App: fixed the desktop app freezing when adding or playing a long custom sound: the file is now saved in one binary transfer and played directly from disk, so a track over an hour long starts almost immediately. Stopping a sound while it is still loading no longer starts the built-in synthesizer instead, and a failed upload now shows an error.
+
 ## Windows 0.5.0 — 2026-12-05
 
 - App: typing in the story editor is much smoother: edits are saved shortly after you pause instead of on every keystroke, and the page preview no longer holds back the text.

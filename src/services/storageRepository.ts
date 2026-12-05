@@ -1,3 +1,4 @@
+import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { DndDatabase } from '../types/dnd';
 import { SEED_DATABASE } from '../data/seedData';
 import {
@@ -59,6 +60,9 @@ declare global {
     };
   }
 }
+
+/** Largest audio file that may be inlined in the database when no media store is reachable. */
+const MAX_INLINE_AUDIO_BYTES = 1024 * 1024;
 
 /** Idle time after the last edit before the database is written. */
 const SAVE_DEBOUNCE_MS = 600;
@@ -493,17 +497,11 @@ export class LocalFirstRepository implements IStorageRepository {
 
   async saveAudioMedia(file: File): Promise<string> {
     if (this.isTauri()) {
-      try {
-        const buffer = await file.arrayBuffer();
-        const bytes = Array.from(new Uint8Array(buffer));
-        const res = (await window.__TAURI_INTERNALS__!.invoke('save_audio_media', {
-          filename: file.name,
-          data: bytes,
-        })) as string;
-        return res;
-      } catch (err) {
-        console.warn('Tauri save_audio_media failed, falling back to local API:', err);
-      }
+      // Send the file as a raw IPC body: passed as a JSON argument, every byte becomes an
+      // array element, which freezes the window for long tracks.
+      return invoke<string>('save_audio_media', new Uint8Array(await file.arrayBuffer()), {
+        headers: { 'x-filename': encodeURIComponent(file.name) },
+      });
     }
 
     try {
@@ -520,6 +518,10 @@ export class LocalFirstRepository implements IStorageRepository {
       // Fallback to data url
     }
 
+    // A data URL lives inside the database and is rewritten on every save: small clips only.
+    if (file.size > MAX_INLINE_AUDIO_BYTES) {
+      throw new Error('No media store available for a large audio file.');
+    }
     return new Promise<string>((resolve, reject) => {
       const reader = new FileReader();
       reader.onload = () => resolve(String(reader.result));
@@ -538,15 +540,10 @@ export class LocalFirstRepository implements IStorageRepository {
       const filename = url.replace('media://audio/', '');
       if (this.isTauri()) {
         try {
-          const bytes = (await window.__TAURI_INTERNALS__!.invoke('read_audio_media', {
-            filename,
-          })) as number[];
-          const ext = filename.split('.').pop()?.toLowerCase();
-          const mime = ext === 'wav' ? 'audio/wav' : ext === 'ogg' ? 'audio/ogg' : 'audio/mpeg';
-          const blob = new Blob([new Uint8Array(bytes)], { type: mime });
-          return URL.createObjectURL(blob);
+          // Let the webview stream the file from disk instead of copying it through IPC.
+          return convertFileSrc(await invoke<string>('audio_media_path', { filename }));
         } catch (err) {
-          console.warn('Failed to read audio media via Tauri command:', err);
+          console.warn('Failed to locate audio media via Tauri command:', err);
         }
       }
       return `/api/media/audio/${encodeURIComponent(filename)}`;

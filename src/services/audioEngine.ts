@@ -88,41 +88,44 @@ class SoundboardEngine {
 
     // 1. If user provided a custom audio file URL / DataURL / media protocol, play via HTMLAudioElement
     if (item.customAudioUrl && item.customAudioUrl.trim().length > 0) {
-      this.activeTracks.set(item.id, {
+      const track: ActiveTrack = {
         sfxId: item.id,
         name: item.name,
         loop: item.loop,
         stopFn: () => {},
         setVolumeFn: () => {},
-      });
+      };
+      this.activeTracks.set(item.id, track);
       this.notify();
 
+      // False once this playback was stopped or replaced, even if the sound was started again.
+      const isCurrent = () => this.activeTracks.get(item.id) === track;
+
       storageRepository.resolveAudioUrl(item.customAudioUrl).then((resolvedUrl) => {
-        if (!this.activeTracks.has(item.id)) return;
+        if (!isCurrent()) return;
         const audio = new Audio(resolvedUrl);
         audio.loop = item.loop;
         audio.volume = Math.max(0, Math.min(1, effectiveVolume));
         audio.onended = () => {
-          if (!item.loop) {
+          if (!item.loop && isCurrent()) {
             this.activeTracks.delete(item.id);
             this.notify();
           }
         };
         audio.play().catch((err) => {
+          // Stopping a track that is still buffering also rejects play(): no fallback then.
+          if (!isCurrent()) return;
           console.warn('Errore riproduzione file audio custom, fallback su synth:', err);
           this.playProceduralSynth(item, effectiveVolume);
         });
 
-        const track = this.activeTracks.get(item.id);
-        if (track) {
-          track.stopFn = () => {
-            audio.pause();
-            audio.currentTime = 0;
-          };
-          track.setVolumeFn = (v) => {
-            audio.volume = Math.max(0, Math.min(1, v * this.masterVolume));
-          };
-        }
+        track.stopFn = () => {
+          audio.pause();
+          audio.currentTime = 0;
+        };
+        track.setVolumeFn = (v) => {
+          audio.volume = Math.max(0, Math.min(1, v * this.masterVolume));
+        };
       });
       return;
     }
