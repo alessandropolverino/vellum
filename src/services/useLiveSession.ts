@@ -6,14 +6,20 @@ import {
   buildRosterDetails,
   buildPlayerSheet,
   buildShownPayload,
-  buildAssetShownPayload,
-  EMPTY_SHOWN_PAYLOAD,
+  buildShownCharacter,
+  buildShownAsset,
+  shareKey,
   type PlayerRosterEntry,
-  type ShareRef,
-  type ShareState,
+  type ShownItem,
 } from './liveSheet';
 import { portraitVersion, shrinkImage, shrinkPortrait } from './livePortraits';
-import type { Asset, CharacterEntity, PlayInstance } from '../types/dnd';
+import type {
+  Asset,
+  CharacterEntity,
+  PlayInstance,
+  ShareRef,
+  ShownEntry,
+} from '../types/dnd';
 import { isImageRef, loadImageDataUrl } from './imageMedia';
 
 /** A request from a phone (already limited to the player's own character by the server). */
@@ -72,7 +78,9 @@ export function useLiveSession(
     action: PlayerAction
   ) => PlayInstance | void,
   /** Stored assets the DM can show to players. */
-  assets: Asset[] = []
+  assets: Asset[] = [],
+  /** Persist the list of things players can see. */
+  onShownChange?: (instance: PlayInstance, shown: ShownEntry[]) => PlayInstance | void
 ) {
   const desktop = isDesktopApp();
   const [info, setInfo] = useState<LiveInfo | null>(null);
@@ -83,7 +91,6 @@ export function useLiveSession(
   const [claimed, setClaimed] = useState<ClaimInfo[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [share, setShare] = useState<ShareState | null>(null);
   const sentPayloads = useRef<Map<string, string>>(new Map());
   const portraitSources = useRef<Map<string, string>>(new Map());
   const iconVersions = useRef<Map<string, string>>(new Map());
@@ -212,18 +219,20 @@ export function useLiveSession(
           invoke('live_set_shared', { kind: 'combat', payload: combatPayload })
         );
 
-        // What the DM is showing: built only from stored entities, to everyone or to chosen phones.
-        let shownPayload = EMPTY_SHOWN_PAYLOAD;
-        if (share?.ref.kind === 'character') {
-          const shown = charMap.get(share.ref.id);
-          if (shown) {
-            const icon = await ensureIcon(shown.id, 'shown', 480);
-            shownPayload = JSON.stringify(buildShownPayload(shown, icon));
-          }
-        } else if (share?.ref.kind === 'asset') {
-          const asset = assetMap.get(share.ref.id);
-          if (asset) {
-            const key = `asset:${asset.id}`;
+        // What the DM is showing: built only from stored entities. Each phone gets the list of
+        // the things shown to everyone plus those shown to its character.
+        const visible: Array<{ entry: ShownEntry; item: ShownItem }> = [];
+        for (const entry of instance.shown ?? []) {
+          const key = shareKey(entry.ref);
+          if (entry.ref.kind === 'character') {
+            const shown = charMap.get(entry.ref.id);
+            if (!shown) continue;
+            const iconId = `shown:${shown.id}`;
+            const icon = await ensureIcon(shown.id, iconId, 480);
+            visible.push({ entry, item: buildShownCharacter(shown, icon, iconId) });
+          } else {
+            const asset = assetMap.get(entry.ref.id);
+            if (!asset) continue;
             if (asset.imageUrl && portraitSources.current.get(key) !== asset.imageUrl) {
               const data = await loadImageDataUrl(asset.imageUrl).catch(() => '');
               const small = await shrinkImage(data, 1280);
@@ -233,23 +242,13 @@ export function useLiveSession(
                 iconVersions.current.set(key, portraitVersion(small));
               }
             }
-            const version = iconVersions.current.get(key) ?? null;
-            shownPayload = JSON.stringify(
-              buildAssetShownPayload(asset, asset.imageUrl ? version : null, key)
-            );
+            const version = asset.imageUrl ? iconVersions.current.get(key) ?? null : null;
+            visible.push({ entry, item: buildShownAsset(asset, version, key) });
           }
+          if (cancelled) return;
         }
-        if (cancelled) return;
-        const everyone = !share || share.targets === null;
-        await push('shown', everyone ? shownPayload : EMPTY_SHOWN_PAYLOAD, () =>
-          invoke('live_set_shared', {
-            kind: 'shown',
-            payload: everyone ? shownPayload : EMPTY_SHOWN_PAYLOAD,
-          })
-        );
         for (const pc of pcs) {
-          const mine = !everyone && (share?.targets ?? []).includes(pc.id);
-          const payload = mine ? shownPayload : EMPTY_SHOWN_PAYLOAD;
+          const payload = JSON.stringify(buildShownPayload(visible, pc.id));
           await push(`shownFor:${pc.id}`, payload, () =>
             invoke('live_set_shown_for', { characterId: pc.id, payload })
           );
@@ -261,7 +260,7 @@ export function useLiveSession(
     return () => {
       cancelled = true;
     };
-  }, [desktop, info, instance, characters, assets, share]);
+  }, [desktop, info, instance, characters, assets]);
 
   const start = useCallback(async (useTunnel: boolean) => {
     setBusy(true);
@@ -272,7 +271,6 @@ export function useLiveSession(
     sentPayloads.current.clear();
     portraitSources.current.clear();
     iconVersions.current.clear();
-    setShare(null);
     try {
       const started = await invoke<LiveInfo>('live_start', { useTunnel });
       setInfo(started);
@@ -296,7 +294,6 @@ export function useLiveSession(
       sentPayloads.current.clear();
       portraitSources.current.clear();
       iconVersions.current.clear();
-      setShare(null);
     } catch (e) {
       setError(String(e));
     } finally {
@@ -311,6 +308,15 @@ export function useLiveSession(
       setError(String(e));
     }
   }, []);
+
+  const saveShown = (change: (current: ShownEntry[]) => ShownEntry[]) => {
+    const inst = instanceRef.current;
+    if (!inst || !onShownChange) return;
+    const updated = onShownChange(inst, change(inst.shown ?? []));
+    if (updated) instanceRef.current = updated;
+  };
+  const without = (list: ShownEntry[], ref: ShareRef) =>
+    list.filter((e) => shareKey(e.ref) !== shareKey(ref));
 
   const joinUrl = info
     ? tunnelUrl
@@ -329,10 +335,13 @@ export function useLiveSession(
     claimed,
     error,
     busy,
-    share,
+    /** What players can see in this instance, newest first. */
+    shown: instance?.shown ?? [],
     /** Show a stored character or asset to everyone (`targets` null) or to some players. */
-    show: (ref: ShareRef, targets: string[] | null) => setShare({ ref, targets }),
-    stopShowing: () => setShare(null),
+    show: (ref: ShareRef, targets: string[] | null) =>
+      saveShown((cur) => [{ ref, targets, shownAt: new Date().toISOString() }, ...without(cur, ref)]),
+    hide: (ref: ShareRef) => saveShown((cur) => without(cur, ref)),
+    hideAll: () => saveShown(() => []),
     start,
     stop,
     release,
