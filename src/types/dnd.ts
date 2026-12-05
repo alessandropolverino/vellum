@@ -335,6 +335,17 @@ export interface PcRuntimeStatus {
   resourcesUsed?: Record<string, number>; // Spent uses per class resource id
 }
 
+/** A persisted entity the DM can show to players. Only stored characters and assets qualify. */
+export type ShareRef = { kind: 'character'; id: string } | { kind: 'asset'; id: string };
+
+/** Something players can currently see: everyone (`targets: null`) or only these characters. */
+export interface ShownEntry {
+  ref: ShareRef;
+  targets: string[] | null;
+  /** When it was last shown; a newer value makes it pop up on phones again. */
+  shownAt: string;
+}
+
 export interface PlayInstance {
   id: string;
   adventureId: string;
@@ -349,6 +360,7 @@ export interface PlayInstance {
   pcStatus: Record<string, PcRuntimeStatus>;
   timeline: SessionLogEntry[];
   activeCombat: ActiveCombatState | null;
+  shown?: ShownEntry[]; // What players can currently see, newest first
   startedAt: string;
   lastPlayedAt: string;
 }
