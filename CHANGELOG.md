@@ -4,6 +4,8 @@ All notable user-facing changes to Vellum are documented in this file.
 
 ## Unreleased
 
+## Windows 0.5.0 — 2026-12-05
+
 - App: typing in the story editor is much smoother: edits are saved shortly after you pause instead of on every keystroke, and the page preview no longer holds back the text.
 - App: new **Edit page** view in the story editor to edit text, headings, lists, read-aloud and DM note boxes and table cells directly on the rendered page.
 - App: in **Edit page**, the `/` menu and the `@npc[`, `@sfx[`… pickers work while you type, and the Resources panel inserts where you last had the cursor.
