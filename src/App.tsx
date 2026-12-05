@@ -23,6 +23,7 @@ import { SfxManagerView } from './components/SfxManagerView';
 import { AssetsView } from './components/AssetsView';
 import { DataBackupModal } from './components/DataBackupModal';
 import { UpdateControl } from './components/UpdateModal';
+import { COMMIT_EDIT_EVENT } from './components/EditableText';
 import {
   BookOpen,
   Compass,
@@ -102,14 +103,19 @@ export const App: React.FC = () => {
 
   // Don't lose a postponed save when the app is closed.
   useEffect(() => {
-    // Editable blocks commit on blur, so blur first to include the text being typed.
+    // Commit the block being typed in before flushing, so the write includes it.
+    const commitFocusedEdit = () => {
+      const focused = document.activeElement as HTMLElement | null;
+      focused?.dispatchEvent(new Event(COMMIT_EDIT_EVENT));
+      focused?.blur();
+    };
     const commitAndFlush = () => {
-      (document.activeElement as HTMLElement | null)?.blur();
+      commitFocusedEdit();
       return storageRepository.flushPendingSave();
     };
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
       if (window.__TAURI_INTERNALS__) return;
-      (document.activeElement as HTMLElement | null)?.blur();
+      commitFocusedEdit();
       if (!storageRepository.hasPendingSave()) return;
       void storageRepository.flushPendingSave();
       e.preventDefault();

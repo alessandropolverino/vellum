@@ -2,6 +2,12 @@ import React, { useEffect, useRef, useState } from 'react';
 import { PageMenuConfig, usePageMenu } from './PageMenu';
 
 /**
+ * Asks the focused block to save its text now. Closing the window cannot rely on blur():
+ * the webview dispatches no focus events while it considers itself unfocused.
+ */
+export const COMMIT_EDIT_EVENT = 'vellum:commit-edit';
+
+/**
  * Turn the DOM of an edited block back into the inline Markdown understood by
  * HomebreweryRenderer. Elements carrying `data-md` (the @token chips) keep their source.
  */
@@ -141,6 +147,19 @@ export const EditableText: React.FC<EditableTextProps> = ({
     apply();
   };
 
+  const commit = () => {
+    if (skipBlur.current || !ref.current) return;
+    const md = read(ref.current);
+    if (md !== initial.current || (isDraft && !md)) finish(() => onCommit(md));
+  };
+
+  // No dependency list: the node is rebuilt after edits and `commit` reads the latest props.
+  useEffect(() => {
+    const el = ref.current;
+    el?.addEventListener(COMMIT_EDIT_EVENT, commit);
+    return () => el?.removeEventListener(COMMIT_EDIT_EVENT, commit);
+  });
+
   const trackCaret = () => {
     const parts = ref.current && splitAtCaret(ref.current);
     if (parts) onCaret?.(parts[0]);
@@ -170,9 +189,7 @@ export const EditableText: React.FC<EditableTextProps> = ({
       }}
       onBlur={() => {
         pageMenu.close();
-        if (skipBlur.current || !ref.current) return;
-        const md = read(ref.current);
-        if (md !== initial.current || (isDraft && !md)) finish(() => onCommit(md));
+        commit();
       }}
       onInput={(e: React.FormEvent) => {
         trackCaret();
