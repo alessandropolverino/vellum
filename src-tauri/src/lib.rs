@@ -2,6 +2,7 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
+use percent_encoding::percent_decode_str;
 use tauri::Manager;
 
 mod live;
@@ -496,42 +497,50 @@ fn open_data_folder(app: tauri::AppHandle) -> Result<String, String> {
     Ok(path_str)
 }
 
-#[tauri::command]
-fn save_audio_media(
-    app: tauri::AppHandle,
-    filename: String,
-    data: Vec<u8>,
-) -> Result<String, String> {
-    let media_dir = get_media_audio_dir(&app)?;
-    let safe_name: String = filename
+/// Keep only characters that are safe in a file name inside the media directory
+fn sanitize_media_name(filename: &str) -> String {
+    filename
         .chars()
         .filter(|c| c.is_alphanumeric() || *c == '.' || *c == '-' || *c == '_')
-        .collect();
+        .collect()
+}
+
+/// Stores an uploaded audio file. The file arrives as a raw IPC body (name percent-encoded
+/// in the `x-filename` header), and `async` keeps the disk write off the main thread.
+#[tauri::command]
+async fn save_audio_media(
+    app: tauri::AppHandle,
+    request: tauri::ipc::Request<'_>,
+) -> Result<String, String> {
+    let tauri::ipc::InvokeBody::Raw(data) = request.body() else {
+        return Err("Expected the audio file as a binary body".to_string());
+    };
+    let filename = request
+        .headers()
+        .get("x-filename")
+        .and_then(|v| v.to_str().ok())
+        .map(|v| percent_decode_str(v).decode_utf8_lossy().into_owned())
+        .unwrap_or_default();
+    let safe_name = sanitize_media_name(&filename);
     let safe_name = if safe_name.is_empty() {
         format!("audio_{}.mp3", get_timestamp_slug())
     } else {
         safe_name
     };
-    let target = media_dir.join(&safe_name);
+    let target = get_media_audio_dir(&app)?.join(&safe_name);
     fs::write(&target, data).map_err(|e| format!("Failed to write audio file: {}", e))?;
     Ok(format!("media://audio/{}", safe_name))
 }
 
+/// Full path of a stored audio file, which the webview streams through the asset protocol
 #[tauri::command]
-fn read_audio_media(
-    app: tauri::AppHandle,
-    filename: String,
-) -> Result<Vec<u8>, String> {
-    let safe_name: String = filename
-        .chars()
-        .filter(|c| c.is_alphanumeric() || *c == '.' || *c == '-' || *c == '_')
-        .collect();
-    let media_dir = get_media_audio_dir(&app)?;
-    let target = media_dir.join(&safe_name);
-    if !target.exists() {
+fn audio_media_path(app: tauri::AppHandle, filename: String) -> Result<String, String> {
+    let safe_name = sanitize_media_name(&filename);
+    let target = get_media_audio_dir(&app)?.join(&safe_name);
+    if !target.is_file() {
         return Err(format!("Audio file '{}' not found", safe_name));
     }
-    fs::read(&target).map_err(|e| format!("Failed to read audio file: {}", e))
+    Ok(target.to_string_lossy().to_string())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -549,7 +558,7 @@ pub fn run() {
             restore_database_backup,
             open_data_folder,
             save_audio_media,
-            read_audio_media,
+            audio_media_path,
             live::live_start,
             live::live_stop,
             live::live_status,
