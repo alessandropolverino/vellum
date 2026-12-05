@@ -5,8 +5,13 @@ import {
   migrateDatabase,
   normalizeDatabase,
   integrateDatabaseBackup,
+  externalizeImages,
+  inlineImages,
+  hasStorableImages,
+  IMAGE_MEDIA_SCHEMA_VERSION,
   IntegrationSummary,
 } from './schemaMigration';
+import { initImageMedia, loadImageDataUrl, writeImage } from './imageMedia';
 
 export interface StorageSaveResult {
   adapter: 'tauri-fs' | 'local-disk-api' | 'browser-storage';
@@ -37,13 +42,14 @@ export interface IStorageRepository {
   flushPendingSave(): Promise<void>;
   hasPendingSave(): boolean;
   checkExternalUpdate(knownMtimeMs: number): Promise<ExternalCheckResult>;
-  exportToJsonFile(db: DndDatabase): void;
+  exportToJsonFile(db: DndDatabase): Promise<{ missingImages: number }>;
   importFromJsonString(rawJson: string): DndDatabase;
+  adoptImportedDatabase(db: DndDatabase): Promise<DndDatabase>;
   listBackups(): Promise<BackupEntry[]>;
   createBackup(label?: string): Promise<BackupEntry>;
   restoreBackup(filename: string): Promise<DndDatabase>;
   integrateBackup(filename: string, currentDb: DndDatabase): Promise<{ db: DndDatabase; summary: IntegrationSummary }>;
-  integrateFromJsonString(rawJson: string, currentDb: DndDatabase): { db: DndDatabase; summary: IntegrationSummary };
+  integrateFromJsonString(rawJson: string, currentDb: DndDatabase): Promise<{ db: DndDatabase; summary: IntegrationSummary }>;
   openDataFolder(): Promise<string>;
   canOpenFolder(): boolean;
   saveAudioMedia(file: File): Promise<string>;
@@ -128,7 +134,28 @@ export class LocalFirstRepository implements IStorageRepository {
     return this.isTauri() || typeof window !== 'undefined';
   }
 
-  async loadDatabase(): Promise<{ db: DndDatabase; source: string; migrated?: boolean; mtimeMs?: number }> {
+  /** True while a load or restore is rewriting the database, which polling must not mistake for outside edits. */
+  private busy = 0;
+  private loading: Promise<{ db: DndDatabase; source: string; migrated?: boolean; mtimeMs?: number }> | null = null;
+
+  private async exclusively<T>(task: () => Promise<T>): Promise<T> {
+    this.busy++;
+    try {
+      return await task();
+    } finally {
+      this.busy--;
+    }
+  }
+
+  loadDatabase(): Promise<{ db: DndDatabase; source: string; migrated?: boolean; mtimeMs?: number }> {
+    // Callers that arrive while a load is running share it, so images are converted once.
+    this.loading ??= this.exclusively(() => this.readDatabase()).finally(() => {
+      this.loading = null;
+    });
+    return this.loading;
+  }
+
+  private async readDatabase(): Promise<{ db: DndDatabase; source: string; migrated?: boolean; mtimeMs?: number }> {
     // 1. Try Tauri native file system first if running inside Tauri desktop shell
     if (this.isTauri()) {
       try {
@@ -137,11 +164,13 @@ export class LocalFirstRepository implements IStorageRepository {
         })) as { hasChanged: boolean; mtimeMs: number; payload?: string | null };
         if (updateCheck.hasChanged && updateCheck.payload) {
           const parsed = JSON.parse(updateCheck.payload);
-          const { db, migrated } = migrateDatabase(parsed);
-          if (migrated) {
-            await this.saveDatabase(db);
-          }
-          return { db, source: 'Local Disk (Tauri AppData)', migrated, mtimeMs: updateCheck.mtimeMs };
+          const { db, migrated, savedMtimeMs } = await this.upgradeLoaded(parsed);
+          return {
+            db,
+            source: 'Local Disk (Tauri AppData)',
+            migrated,
+            mtimeMs: savedMtimeMs ?? updateCheck.mtimeMs,
+          };
         }
       } catch (err) {
         console.warn('Tauri check_database_update error, checking fallbacks:', err);
@@ -149,10 +178,7 @@ export class LocalFirstRepository implements IStorageRepository {
           const raw = (await window.__TAURI_INTERNALS__!.invoke('load_local_database')) as string | null;
           if (raw) {
             const parsed = JSON.parse(raw);
-            const { db, migrated } = migrateDatabase(parsed);
-            if (migrated) {
-              await this.saveDatabase(db);
-            }
+            const { db, migrated } = await this.upgradeLoaded(parsed);
             return { db, source: 'Local Disk (Tauri AppData)', migrated, mtimeMs: Date.now() };
           }
         } catch {
@@ -169,12 +195,18 @@ export class LocalFirstRepository implements IStorageRepository {
         const mtimeMs = mtimeHeader ? Number(mtimeHeader) : Date.now();
         const parsed = await res.json();
         if (parsed && typeof parsed === 'object' && !parsed.empty) {
-          const { db, migrated } = migrateDatabase(parsed);
-          localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(db));
-          if (migrated) {
-            await this.saveDatabase(db);
+          const { db, migrated, savedMtimeMs } = await this.upgradeLoaded(parsed);
+          try {
+            localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(db));
+          } catch {
+            // Quota exceeded: this copy is only an offline fallback.
           }
-          return { db, source: 'Local Disk (./data/vellum-db.json)', migrated, mtimeMs };
+          return {
+            db,
+            source: 'Local Disk (./data/vellum-db.json)',
+            migrated,
+            mtimeMs: savedMtimeMs ?? mtimeMs,
+          };
         }
       }
     } catch {
@@ -187,6 +219,7 @@ export class LocalFirstRepository implements IStorageRepository {
       if (cached) {
         const parsed = JSON.parse(cached);
         const { db, migrated } = migrateDatabase(parsed);
+        await initImageMedia();
         return { db, source: 'Browser LocalStorage', migrated, mtimeMs: Date.now() };
       }
     } catch {
@@ -194,12 +227,16 @@ export class LocalFirstRepository implements IStorageRepository {
     }
 
     // 4. First launch: initialize with normalized SEED_DATABASE and persist immediately to disk
-    const initialDb: DndDatabase = normalizeDatabase(structuredClone(SEED_DATABASE));
+    const { db: initialDb } = await this.moveImagesToMedia(
+      normalizeDatabase(structuredClone(SEED_DATABASE)),
+      false
+    );
     await this.saveDatabase(initialDb);
     return { db: initialDb, source: 'Initial Database (Saved to Disk)', mtimeMs: Date.now() };
   }
 
   async checkExternalUpdate(knownMtimeMs: number): Promise<ExternalCheckResult> {
+    if (this.busy > 0) return { hasChanged: false, mtimeMs: knownMtimeMs };
     if (this.isTauri()) {
       try {
         const res = (await window.__TAURI_INTERNALS__!.invoke('check_database_update', {
@@ -207,7 +244,7 @@ export class LocalFirstRepository implements IStorageRepository {
         })) as { hasChanged: boolean; mtimeMs: number; payload?: string | null };
         if (res.hasChanged && res.payload) {
           const parsed = JSON.parse(res.payload);
-          const { db } = migrateDatabase(parsed);
+          const { db } = await this.moveImagesToMedia(migrateDatabase(parsed).db, true);
           return {
             hasChanged: true,
             db,
@@ -228,7 +265,7 @@ export class LocalFirstRepository implements IStorageRepository {
         const data = await res.json();
         if (data.hasChanged && data.payload) {
           const parsed = JSON.parse(data.payload);
-          const { db } = migrateDatabase(parsed);
+          const { db } = await this.moveImagesToMedia(migrateDatabase(parsed).db, true);
           return {
             hasChanged: true,
             db,
@@ -246,8 +283,14 @@ export class LocalFirstRepository implements IStorageRepository {
   }
 
   private async writeDatabase(db: DndDatabase): Promise<StorageSaveResult> {
+    let normalized = normalizeDatabase(db);
+    // Safety net for inline images that reached the state some other way. Databases below
+    // this version have not had their safety backup yet, so they are written as they are.
+    if (normalized.version >= IMAGE_MEDIA_SCHEMA_VERSION && hasStorableImages(normalized)) {
+      normalized = (await externalizeImages(normalized, writeImage)).db;
+    }
     const updated: DndDatabase = {
-      ...normalizeDatabase(db),
+      ...normalized,
       lastSavedAt: new Date().toISOString(),
     };
     const payload = JSON.stringify(updated, null, 2);
@@ -382,14 +425,17 @@ export class LocalFirstRepository implements IStorageRepository {
     return entry;
   }
 
-  async restoreBackup(filename: string): Promise<DndDatabase> {
+  restoreBackup(filename: string): Promise<DndDatabase> {
+    return this.exclusively(() => this.applyBackup(filename));
+  }
+
+  private async applyBackup(filename: string): Promise<DndDatabase> {
     await this.flushPendingSave();
     if (this.isTauri()) {
       const raw = (await window.__TAURI_INTERNALS__!.invoke('restore_database_backup', {
         backupFilename: filename,
       })) as string;
-      const parsed = JSON.parse(raw);
-      return normalizeDatabase(parsed);
+      return this.adoptRestored(JSON.parse(raw));
     }
 
     try {
@@ -399,8 +445,7 @@ export class LocalFirstRepository implements IStorageRepository {
         body: JSON.stringify({ filename }),
       });
       if (res.ok) {
-        const parsed = await res.json();
-        return normalizeDatabase(parsed);
+        return this.adoptRestored(await res.json());
       }
     } catch (err) {
       console.warn('Local API restoreBackup failed:', err);
@@ -417,7 +462,15 @@ export class LocalFirstRepository implements IStorageRepository {
     throw new Error(`Failed to restore backup '${filename}'`);
   }
 
-  async integrateBackup(
+  integrateBackup(
+    filename: string,
+    currentDb: DndDatabase
+  ): Promise<{ db: DndDatabase; summary: IntegrationSummary }> {
+    // Reading the backup briefly puts it in place of the database (see below).
+    return this.exclusively(() => this.mergeBackup(filename, currentDb));
+  }
+
+  private async mergeBackup(
     filename: string,
     currentDb: DndDatabase
   ): Promise<{ db: DndDatabase; summary: IntegrationSummary }> {
@@ -444,17 +497,17 @@ export class LocalFirstRepository implements IStorageRepository {
       throw new Error(`Could not load backup content for ${filename}`);
     }
 
-    const { db: integratedDb, summary } = this.integrateFromJsonString(backupRaw, currentDb);
+    const { db: integratedDb, summary } = await this.integrateFromJsonString(backupRaw, currentDb);
     await this.saveDatabase(integratedDb);
     return { db: integratedDb, summary };
   }
 
-  integrateFromJsonString(
+  async integrateFromJsonString(
     rawJson: string,
     currentDb: DndDatabase
-  ): { db: DndDatabase; summary: IntegrationSummary } {
-    const parsed = JSON.parse(rawJson);
-    return integrateDatabaseBackup(currentDb, parsed);
+  ): Promise<{ db: DndDatabase; summary: IntegrationSummary }> {
+    const { db, summary } = integrateDatabaseBackup(currentDb, JSON.parse(rawJson));
+    return { db: (await this.moveImagesToMedia(db, true)).db, summary };
   }
 
   async openDataFolder(): Promise<string> {
@@ -475,8 +528,10 @@ export class LocalFirstRepository implements IStorageRepository {
     return 'data/';
   }
 
-  exportToJsonFile(db: DndDatabase): void {
-    const payload = JSON.stringify(normalizeDatabase(db), null, 2);
+  async exportToJsonFile(db: DndDatabase): Promise<{ missingImages: number }> {
+    // The exported file must be usable on another computer, so it carries the images.
+    const { db: portable, missing } = await inlineImages(normalizeDatabase(db), loadImageDataUrl);
+    const payload = JSON.stringify(portable, null, 2);
     const blob = new Blob([payload], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -485,6 +540,7 @@ export class LocalFirstRepository implements IStorageRepository {
     a.download = `vellum-backup-${dateTag}.json`;
     a.click();
     URL.revokeObjectURL(url);
+    return { missingImages: missing };
   }
 
   importFromJsonString(rawJson: string): DndDatabase {
@@ -493,6 +549,59 @@ export class LocalFirstRepository implements IStorageRepository {
       throw new Error('Invalid JSON format.');
     }
     return normalizeDatabase(parsed);
+  }
+
+  /** Stores the images of an imported file; the file itself remains as their safety copy. */
+  async adoptImportedDatabase(db: DndDatabase): Promise<DndDatabase> {
+    return (await this.moveImagesToMedia(db, false)).db;
+  }
+
+  /**
+   * Moves inline images to media files. The first time a database is converted, a backup
+   * of it is taken first (when asked), and without that backup nothing is converted.
+   * Never throws: on any problem the images simply stay inline.
+   */
+  private async moveImagesToMedia(
+    db: DndDatabase,
+    backupFirst: boolean
+  ): Promise<{ db: DndDatabase; changed: boolean }> {
+    try {
+      if (!(await initImageMedia())) return { db, changed: false };
+      if (backupFirst && db.version < IMAGE_MEDIA_SCHEMA_VERSION && hasStorableImages(db)) {
+        const backup = await this.createBackup('premedia');
+        // The dev server's browser-storage fallback is not a copy of the file on disk.
+        if (backup.path.startsWith('localStorage://')) throw new Error('No backup of the database on disk.');
+      }
+      return await externalizeImages(db, writeImage);
+    } catch (err) {
+      console.warn('Images left inside the database:', err);
+      return { db, changed: false };
+    }
+  }
+
+  /** Upgrades a database just read from disk and writes it back if anything changed. */
+  private async upgradeLoaded(
+    raw: unknown
+  ): Promise<{ db: DndDatabase; migrated: boolean; savedMtimeMs?: number }> {
+    const schema = migrateDatabase(raw);
+    const images = await this.moveImagesToMedia(schema.db, true);
+    const migrated = schema.migrated || images.changed;
+    if (!migrated) return { db: images.db, migrated };
+    try {
+      const saved = await this.saveDatabase(images.db);
+      return { db: images.db, migrated, savedMtimeMs: saved.mtimeMs };
+    } catch (err) {
+      // The file on disk is untouched and still valid: keep working from what was read.
+      console.warn('Could not write the upgraded database:', err);
+      return { db: images.db, migrated };
+    }
+  }
+
+  private async adoptRestored(raw: unknown): Promise<DndDatabase> {
+    // The restored backup file stays on disk, so no further safety copy is needed.
+    const { db, changed } = await this.moveImagesToMedia(normalizeDatabase(raw), false);
+    if (changed) await this.saveDatabase(db);
+    return db;
   }
 
   async saveAudioMedia(file: File): Promise<string> {

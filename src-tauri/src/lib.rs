@@ -83,6 +83,16 @@ fn get_media_audio_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     Ok(media_dir)
 }
 
+fn get_media_images_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    let base_dir = get_base_dir(app)?;
+    let media_dir = base_dir.join("media").join("images");
+    if !media_dir.exists() {
+        fs::create_dir_all(&media_dir)
+            .map_err(|e| format!("Failed to create media images directory: {}", e))?;
+    }
+    Ok(media_dir)
+}
+
 /// Helper to format system time into readable ISO-like string
 fn format_system_time(time: SystemTime) -> String {
     let duration = time.duration_since(UNIX_EPOCH).unwrap_or_default();
@@ -198,6 +208,12 @@ fn prune_backups(backups_dir: &Path, max_keep: usize) {
             .filter(|p| {
                 p.is_file()
                     && p.extension().map(|ext| ext == "json").unwrap_or(false)
+                    // The copy taken before images moved to media files is never pruned
+                    && !p
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .starts_with("vellum-premedia-")
             })
             .collect();
 
@@ -543,6 +559,76 @@ fn audio_media_path(app: tauri::AppHandle, filename: String) -> Result<String, S
     Ok(target.to_string_lossy().to_string())
 }
 
+/// Image files are named `<32 hex digits of the content hash>.<extension>`
+fn is_image_media_name(name: &str) -> bool {
+    name.split_once('.').is_some_and(|(hash, ext)| {
+        hash.len() == 32
+            && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            && ["png", "jpg", "webp", "gif", "bmp", "avif", "svg"].contains(&ext)
+    })
+}
+
+/// Stores an image under its content-hash name, received like an audio file (raw IPC body).
+/// A file that is already there is left alone: same name means same content.
+#[tauri::command]
+async fn save_image_media(
+    app: tauri::AppHandle,
+    request: tauri::ipc::Request<'_>,
+) -> Result<(), String> {
+    let tauri::ipc::InvokeBody::Raw(data) = request.body() else {
+        return Err("Expected the image as a binary body".to_string());
+    };
+    let name = request
+        .headers()
+        .get("x-filename")
+        .and_then(|v| v.to_str().ok())
+        .filter(|v| is_image_media_name(v))
+        .ok_or_else(|| "Invalid image file name".to_string())?;
+    let dir = get_media_images_dir(&app)?;
+    let target = dir.join(name);
+    if fs::metadata(&target).is_ok_and(|m| m.len() == data.len() as u64) {
+        return Ok(());
+    }
+
+    // Written aside and renamed, so a crash never leaves a truncated image under the real name
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let tmp_path = dir.join(format!(".{}.tmp.{}", name, unique));
+    let written = fs::File::create(&tmp_path)
+        .and_then(|mut file| {
+            file.write_all(data)?;
+            file.sync_all()
+        })
+        .and_then(|()| fs::rename(&tmp_path, &target));
+    if let Err(e) = written {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("Failed to write image file: {}", e));
+    }
+    Ok(())
+}
+
+/// Folder of the stored images, which the webview displays through the asset protocol
+#[tauri::command]
+fn image_media_dir(app: tauri::AppHandle) -> Result<String, String> {
+    Ok(get_media_images_dir(&app)?.to_string_lossy().to_string())
+}
+
+/// Bytes of a stored image, for the places that need its pixels (cropping, PDF, export)
+#[tauri::command]
+async fn read_image_media(
+    app: tauri::AppHandle,
+    filename: String,
+) -> Result<tauri::ipc::Response, String> {
+    if !is_image_media_name(&filename) {
+        return Err("Invalid image file name".to_string());
+    }
+    fs::read(get_media_images_dir(&app)?.join(&filename))
+        .map(tauri::ipc::Response::new)
+        .map_err(|e| format!("Failed to read image '{}': {}", filename, e))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -559,6 +645,9 @@ pub fn run() {
             open_data_folder,
             save_audio_media,
             audio_media_path,
+            save_image_media,
+            image_media_dir,
+            read_image_media,
             live::live_start,
             live::live_stop,
             live::live_status,

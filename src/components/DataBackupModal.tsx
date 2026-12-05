@@ -188,12 +188,26 @@ export const DataBackupModal: React.FC<DataBackupModalProps> = ({
     });
   };
 
-  const handleExportJson = () => {
-    storageRepository.exportToJsonFile(db);
-    setStatusMessage({
-      text: tr('Database exported to JSON file.', 'Database esportato su file JSON.'),
-      type: 'success',
-    });
+  const handleExportJson = async () => {
+    try {
+      const { missingImages } = await storageRepository.exportToJsonFile(db);
+      setStatusMessage(
+        missingImages > 0
+          ? {
+              text: tr(
+                `Database exported, but ${missingImages} image(s) could not be read from the media folder and are missing from the file.`,
+                `Database esportato, ma ${missingImages} immagine/i non sono leggibili dalla cartella media e mancano nel file.`
+              ),
+              type: 'error',
+            }
+          : { text: tr('Database exported to JSON file.', 'Database esportato su file JSON.'), type: 'success' }
+      );
+    } catch (err: any) {
+      setStatusMessage({
+        text: tr('Failed to export JSON: ', 'Errore esportazione JSON: ') + (err?.message || ''),
+        type: 'error',
+      });
+    }
   };
 
   const handleImportAndRestoreJson = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -218,8 +232,9 @@ export const DataBackupModal: React.FC<DataBackupModalProps> = ({
           } catch {
             // ignore
           }
-          await storageRepository.saveDatabase(imported);
-          onDatabaseReplaced(imported);
+          const adopted = await storageRepository.adoptImportedDatabase(imported);
+          await storageRepository.saveDatabase(adopted);
+          onDatabaseReplaced(adopted);
           setStatusMessage({
             text: tr('Database restored successfully from file!', 'Database ripristinato con successo dal file!'),
             type: 'success',
@@ -245,7 +260,7 @@ export const DataBackupModal: React.FC<DataBackupModalProps> = ({
     reader.onload = async (evt) => {
       try {
         const raw = evt.target?.result as string;
-        const { db: integratedDb, summary } = storageRepository.integrateFromJsonString(raw, db);
+        const { db: integratedDb, summary } = await storageRepository.integrateFromJsonString(raw, db);
         await storageRepository.saveDatabase(integratedDb);
         onDatabaseReplaced(integratedDb);
         setStatusMessage({
@@ -388,8 +403,8 @@ export const DataBackupModal: React.FC<DataBackupModalProps> = ({
               {tr('Dedicated Media Storage (3–5 min audio):', 'Cartella Media Dedicata (audio 3–5 min):')}
             </span>{' '}
             {tr(
-              'Custom sound effects, music tracks, and portraits are stored directly in your local "media/audio/" folder. This keeps database backups ultra-lightweight and lightning fast with zero memory bloat.',
-              'I brani musicali personalizzati, gli effetti sonori e i ritratti vengono salvati direttamente nella cartella locale "media/audio/". Questo mantiene i backup del database ultra-leggeri, istantanei e privi di sovraccarico.'
+              'Custom sound effects and music tracks are stored as files in your local "media/audio/" folder, portraits and asset images in "media/images/". The database stays small and fast; keep the "media" folder together with your backups.',
+              'I brani musicali e gli effetti sonori personalizzati vengono salvati come file nella cartella locale "media/audio/", i ritratti e le immagini degli asset in "media/images/". Il database resta piccolo e veloce; conserva la cartella "media" insieme ai backup.'
             )}
           </div>
         </div>

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Check, X, ZoomIn, ZoomOut, RotateCcw, Move } from 'lucide-react';
 import { useLanguage } from '../i18n/LanguageContext';
+import { loadImageDataUrl } from '../services/imageMedia';
 
 interface AssetImageEditorProps {
   imageUrl: string;
@@ -38,10 +39,20 @@ export const AssetImageEditor: React.FC<AssetImageEditorProps> = ({ imageUrl, on
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   useEffect(() => {
+    let cancelled = false;
     const img = new Image();
-    img.onload = () => setImage(img);
-    img.onerror = () => setError(true);
-    img.src = imageUrl;
+    img.onload = () => !cancelled && setImage(img);
+    img.onerror = () => !cancelled && setError(true);
+    // Stored images are drawn from their bytes: loading them by URL would taint the canvas.
+    loadImageDataUrl(imageUrl).then(
+      (src) => {
+        if (!cancelled) img.src = src;
+      },
+      () => !cancelled && setError(true)
+    );
+    return () => {
+      cancelled = true;
+    };
   }, [imageUrl]);
 
   const aspect = !image

@@ -24,7 +24,7 @@
       "csp": null,
       "assetProtocol": {
         "enable": true,
-        "scope": ["$APPDATA/media/audio/*"]
+        "scope": ["$APPDATA/media/audio/*", "$APPDATA/media/images/*"]
       }
     }
   },

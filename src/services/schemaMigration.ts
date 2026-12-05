@@ -9,8 +9,15 @@ import {
   PlayInstance,
   SfxItem,
 } from '../types/dnd';
+import { isStorableImage } from './imageMedia';
 
 export const CURRENT_SCHEMA_VERSION = 1;
+
+/**
+ * Version of a database whose images are media files (see `imageMedia.ts`). It is set by
+ * `externalizeImages`, which needs to write files, and not by the synchronous migration.
+ */
+export const IMAGE_MEDIA_SCHEMA_VERSION = 2;
 
 export interface MigrationResult {
   db: DndDatabase;
@@ -270,6 +277,82 @@ export function migrateDatabase(raw: unknown): MigrationResult {
     oldVersion,
     newVersion: current.version,
   };
+}
+
+/** Applies `map` to every field that holds a picture, one at a time. */
+async function mapImages(db: DndDatabase, map: (url: string) => Promise<string>): Promise<DndDatabase> {
+  const characters: CharacterEntity[] = [];
+  for (const ch of db.characters) {
+    const next = { ...ch };
+    if (next.portraitUrl) next.portraitUrl = await map(next.portraitUrl);
+    if (next.portraitOriginalUrl) next.portraitOriginalUrl = await map(next.portraitOriginalUrl);
+    characters.push(next);
+  }
+  const assets: Asset[] = [];
+  for (const a of db.assets) {
+    assets.push(a.imageUrl ? { ...a, imageUrl: await map(a.imageUrl) } : a);
+  }
+  return { ...db, characters, assets };
+}
+
+export function hasStorableImages(db: DndDatabase): boolean {
+  return (
+    db.characters.some((c) => isStorableImage(c.portraitUrl) || isStorableImage(c.portraitOriginalUrl)) ||
+    db.assets.some((a) => isStorableImage(a.imageUrl))
+  );
+}
+
+/**
+ * Moves inline images out of the database through `write`, which returns the reference to
+ * keep. A picture that cannot be written stays inline; the version is raised only once all
+ * of them have moved.
+ */
+export async function externalizeImages(
+  db: DndDatabase,
+  write: (dataUrl: string) => Promise<string>
+): Promise<{ db: DndDatabase; moved: number; failed: number; changed: boolean }> {
+  let moved = 0;
+  let failed = 0;
+  let next = db;
+  if (hasStorableImages(db)) {
+    next = await mapImages(db, async (url) => {
+      if (!isStorableImage(url)) return url;
+      try {
+        const ref = await write(url);
+        if (ref !== url) moved++;
+        else failed++;
+        return ref;
+      } catch (err) {
+        console.warn('Keeping image inline:', err);
+        failed++;
+        return url;
+      }
+    });
+  }
+  const upgraded = failed === 0 && next.version < IMAGE_MEDIA_SCHEMA_VERSION;
+  if (upgraded) next = { ...next, version: IMAGE_MEDIA_SCHEMA_VERSION };
+  return { db: next, moved, failed, changed: moved > 0 || upgraded };
+}
+
+/**
+ * The reverse, for a self-contained JSON export: `read` turns a reference back into a data
+ * URL. A picture whose file is missing keeps its reference and is counted.
+ */
+export async function inlineImages(
+  db: DndDatabase,
+  read: (url: string) => Promise<string>
+): Promise<{ db: DndDatabase; missing: number }> {
+  let missing = 0;
+  const next = await mapImages(db, async (url) => {
+    try {
+      return await read(url);
+    } catch (err) {
+      console.warn('Image missing from the media folder:', url, err);
+      missing++;
+      return url;
+    }
+  });
+  return { db: next, missing };
 }
 
 /**

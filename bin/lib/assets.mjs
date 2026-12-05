@@ -1,7 +1,8 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { loadDb, saveDb } from './db.mjs';
+import { loadDb, saveDb, resolveDbPath } from './db.mjs';
+import { isImageRef, readImage } from './images.mjs';
 import { applyLabelOptions, filterByLabels } from './labels.mjs';
 import { printJson, printTable, success, error, c } from './output.mjs';
 
@@ -68,10 +69,17 @@ export function handleAssets(action, positionals, options) {
   }
 }
 
+/** A stored image is shown by its short reference, an inline one only by its size. */
+function describeImage(url) {
+  return isImageRef(url) ? url : `[image ${url.length} chars]`;
+}
+
 // The image data URL can be megabytes: keep it out of listings unless --full is given.
 function summarize(asset, options) {
-  if (options.full) return asset;
-  return { ...asset, imageUrl: asset.imageUrl ? `[image ${asset.imageUrl.length} chars]` : '' };
+  if (options.full) {
+    return { ...asset, imageUrl: readImage(asset.imageUrl, resolveDbPath(options)) };
+  }
+  return { ...asset, imageUrl: asset.imageUrl ? describeImage(asset.imageUrl) : '' };
 }
 
 function listAssets(db, options) {
@@ -133,7 +141,7 @@ function getAsset(id, db, options) {
   console.log(` ${c.bold('ID:')}      ${asset.id}`);
   console.log(` ${c.bold('Tag:')}     @asset[${asset.name}]`);
   console.log(` ${c.bold('Tags:')}    ${asset.tags?.join(', ') || 'none'}`);
-  console.log(` ${c.bold('Image:')}   ${asset.imageUrl ? `yes (${asset.imageUrl.length} chars)` : 'none'}`);
+  console.log(` ${c.bold('Image:')}   ${asset.imageUrl ? `yes ${describeImage(asset.imageUrl)}` : 'none'}`);
   console.log(` ${c.bold('Caption:')} ${asset.caption || 'none'}`);
   console.log(c.yellow('═'.repeat(60)));
 }

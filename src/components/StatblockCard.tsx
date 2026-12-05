@@ -28,6 +28,7 @@ import {
   TrendingUp,
   Crop,
 } from 'lucide-react';
+import { imageSrc } from '../services/imageMedia';
 
 interface StatblockCardProps {
   character: CharacterEntity;
@@ -145,7 +146,7 @@ export const StatblockCard: React.FC<StatblockCardProps> = ({
           {character.portraitUrl && (
             <div className="shrink-0 relative group ml-1">
               <img
-                src={character.portraitUrl}
+                src={imageSrc(character.portraitUrl)}
                 alt={character.name}
                 className={`${
                   compact ? 'w-14 h-14' : 'w-16 h-16 sm:w-20 sm:h-20'

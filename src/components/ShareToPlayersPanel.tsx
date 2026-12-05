@@ -4,6 +4,7 @@ import { useLanguage } from '../i18n/LanguageContext';
 import type { LiveSessionApi } from '../services/useLiveSession';
 import type { ShareRef } from '../services/liveSheet';
 import type { Asset } from '../types/dnd';
+import { imageSrc } from '../services/imageMedia';
 
 interface ShareToPlayersPanelProps {
   live: LiveSessionApi;
@@ -158,7 +159,7 @@ export const AssetPreviewCard: React.FC<{ asset: Asset }> = ({ asset }) => (
       </h3>
       {asset.imageUrl && (
         <img
-          src={asset.imageUrl}
+          src={imageSrc(asset.imageUrl)}
           alt={asset.caption || asset.name}
           className="w-full max-h-[60vh] object-contain rounded border border-[#58180D]/30 bg-black/5"
         />

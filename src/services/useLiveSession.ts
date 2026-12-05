@@ -14,6 +14,7 @@ import {
 } from './liveSheet';
 import { portraitVersion, shrinkImage, shrinkPortrait } from './livePortraits';
 import type { Asset, CharacterEntity, PlayInstance } from '../types/dnd';
+import { isImageRef, loadImageDataUrl } from './imageMedia';
 
 /** A request from a phone (already limited to the player's own character by the server). */
 export interface PlayerAction {
@@ -154,10 +155,11 @@ export function useLiveSession(
     // Downscales and uploads a portrait once per image; returns its version, or null if none.
     const ensureIcon = async (id: string, storeAs: string, size: number) => {
       const src = charMap.get(id)?.portraitUrl;
-      if (!src || !src.startsWith('data:image/')) return null;
+      if (!src || !(isImageRef(src) || src.startsWith('data:image/'))) return null;
       const key = `${storeAs}:${size}`;
       if (portraitSources.current.get(key) !== src) {
-        const small = await shrinkPortrait(src, size);
+        const data = await loadImageDataUrl(src).catch(() => '');
+        const small = await shrinkPortrait(data, size);
         if (!small) return null;
         await invoke('live_set_portrait', { characterId: storeAs, dataUrl: small });
         portraitSources.current.set(key, src);
@@ -223,7 +225,8 @@ export function useLiveSession(
           if (asset) {
             const key = `asset:${asset.id}`;
             if (asset.imageUrl && portraitSources.current.get(key) !== asset.imageUrl) {
-              const small = await shrinkImage(asset.imageUrl, 1280);
+              const data = await loadImageDataUrl(asset.imageUrl).catch(() => '');
+              const small = await shrinkImage(data, 1280);
               if (small) {
                 await invoke('live_set_portrait', { characterId: key, dataUrl: small });
                 portraitSources.current.set(key, asset.imageUrl);

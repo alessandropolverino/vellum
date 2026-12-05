@@ -79,6 +79,7 @@ import {
   Eye,
   Crop,
 } from 'lucide-react';
+import { imageSrc, isImageRef, isStorableImage, storeImage } from '../services/imageMedia';
 
 interface FullPageCharacterEditorProps {
   character: CharacterEntity;
@@ -177,22 +178,27 @@ export const FullPageCharacterEditor: React.FC<FullPageCharacterEditorProps> = (
     setCropModalOpen(true);
   };
 
-  const handleCropConfirm = (croppedDataUrl: string) => {
-    patch({
-      portraitUrl: croppedDataUrl,
-      portraitOriginalUrl: pendingCropUrl || editingChar.portraitOriginalUrl || croppedDataUrl,
-    });
+  const handleCropConfirm = async (croppedDataUrl: string) => {
+    const original = pendingCropUrl || editingChar.portraitOriginalUrl || croppedDataUrl;
+    const [portraitUrl, portraitOriginalUrl] = await Promise.all([
+      storeImage(croppedDataUrl),
+      storeImage(original),
+    ]);
+    patch({ portraitUrl, portraitOriginalUrl });
     setCropModalOpen(false);
   };
 
-  const handleCropCancel = () => {
-    if (!editingChar.portraitUrl && pendingCropUrl) {
-      patch({
-        portraitUrl: pendingCropUrl,
-        portraitOriginalUrl: pendingCropUrl,
-      });
-    }
+  const handleCropCancel = async () => {
     setCropModalOpen(false);
+    if (!editingChar.portraitUrl && pendingCropUrl) {
+      const stored = await storeImage(pendingCropUrl);
+      patch({ portraitUrl: stored, portraitOriginalUrl: stored });
+    }
+  };
+
+  const handlePortraitUrlInput = async (value: string) => {
+    const next = isStorableImage(value) ? await storeImage(value) : value || undefined;
+    patch({ portraitUrl: next, portraitOriginalUrl: next });
   };
 
   const updateListEntry = (
@@ -805,7 +811,7 @@ export const FullPageCharacterEditor: React.FC<FullPageCharacterEditorProps> = (
                       className="relative group cursor-pointer shrink-0"
                     >
                       <img
-                        src={editingChar.portraitUrl}
+                        src={imageSrc(editingChar.portraitUrl)}
                         alt="Portrait preview"
                         className="w-16 h-16 rounded-xl object-cover border border-amber-500/50"
                       />
@@ -830,14 +836,16 @@ export const FullPageCharacterEditor: React.FC<FullPageCharacterEditorProps> = (
                   )}
                   <input
                     type="text"
-                    value={editingChar.portraitUrl || ''}
-                    onChange={(e) =>
-                      patch({
-                        portraitUrl: e.target.value || undefined,
-                        portraitOriginalUrl: e.target.value || undefined,
-                      })
+                    value={isImageRef(editingChar.portraitUrl) ? '' : editingChar.portraitUrl || ''}
+                    onChange={(e) => handlePortraitUrlInput(e.target.value)}
+                    placeholder={
+                      isImageRef(editingChar.portraitUrl)
+                        ? tr(
+                            'Uploaded image saved. Paste a URL to replace it...',
+                            'Immagine caricata salvata. Incolla un URL per sostituirla...'
+                          )
+                        : tr('Or paste image URL / DataURL...', 'Oppure incolla URL immagine / DataURL...')
                     }
-                    placeholder={tr('Or paste image URL / DataURL...', 'Oppure incolla URL immagine / DataURL...')}
                     className={`${inputCls} flex-1 min-w-[12rem]`}
                   />
                 </div>

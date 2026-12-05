@@ -11,6 +11,7 @@ import {
   AlertCircle,
   Eye,
 } from 'lucide-react';
+import { loadImageDataUrl } from '../services/imageMedia';
 
 interface ImageCropModalProps {
   isOpen: boolean;
@@ -60,6 +61,8 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
     setZoom(1.0);
     setOffset({ x: 0, y: 0 });
 
+    let cancelled = false;
+    let source = imageUrl;
     const img = new Image();
     img.crossOrigin = 'anonymous';
 
@@ -85,7 +88,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
           );
           setLoading(false);
         };
-        retryImg.src = imageUrl;
+        retryImg.src = source;
       } else {
         setLoadError(
           tr(
@@ -97,7 +100,22 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
       }
     };
 
-    img.src = imageUrl;
+    const fail = () => {
+      if (cancelled) return;
+      setLoadError(tr('Failed to load image for framing.', 'Impossibile caricare l\'immagine per l\'inquadratura.'));
+      setLoading(false);
+    };
+    // Stored images are drawn from their bytes: loading them by URL would taint the canvas.
+    loadImageDataUrl(imageUrl).then((resolved) => {
+      if (cancelled) return;
+      source = resolved;
+      img.src = resolved;
+    }, fail);
+    return () => {
+      cancelled = true;
+      img.onload = null;
+      img.onerror = null;
+    };
   }, [isOpen, imageUrl, tr]);
 
   // Compute scale and bounds

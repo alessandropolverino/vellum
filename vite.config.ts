@@ -10,6 +10,9 @@ function localDiskDbPlugin() {
   const legacyDbFile = path.join(dataDir, 'dnd5e-db.json');
   const backupsDir = path.join(dataDir, 'backups');
   const mediaAudioDir = path.join(dataDir, 'media', 'audio');
+  const mediaImagesDir = path.join(dataDir, 'media', 'images');
+  // Image files are named after a hash of their content (see src/services/imageMedia.ts).
+  const imageName = /^[a-f0-9]{32}\.(png|jpg|webp|gif|bmp|avif|svg)$/;
 
   function ensureDirs() {
     if (!fs.existsSync(dataDir)) {
@@ -33,6 +36,9 @@ function localDiskDbPlugin() {
     }
     if (!fs.existsSync(mediaAudioDir)) {
       fs.mkdirSync(mediaAudioDir, { recursive: true });
+    }
+    if (!fs.existsSync(mediaImagesDir)) {
+      fs.mkdirSync(mediaImagesDir, { recursive: true });
     }
   }
 
@@ -59,7 +65,8 @@ function localDiskDbPlugin() {
     if (!fs.existsSync(backupsDir)) return;
     const files = fs
       .readdirSync(backupsDir)
-      .filter((f) => f.endsWith('.json'))
+      // The copy taken before images moved to media files is never pruned.
+      .filter((f) => f.endsWith('.json') && !f.startsWith('vellum-premedia-'))
       .map((f) => {
         const full = path.join(backupsDir, f);
         return {
@@ -158,6 +165,62 @@ function localDiskDbPlugin() {
 
         res.statusCode = 405;
         res.end('Method Not Allowed');
+      });
+
+      // Image media: GET / probes the store, GET /<name> serves a file, POST stores one
+      server.middlewares.use('/api/media/image', (req: any, res: any) => {
+        ensureDirs();
+        const parsedUrl = new URL(req.url, 'http://localhost');
+        const filename = parsedUrl.pathname.replace(/^\//, '');
+
+        if (req.method === 'GET' && !filename) {
+          res.setHeader('Content-Type', 'application/json');
+          res.end(JSON.stringify({ ok: true }));
+          return;
+        }
+
+        if (req.method === 'POST') {
+          const name = String(req.headers['x-filename'] || '');
+          if (!imageName.test(name)) {
+            res.statusCode = 400;
+            res.end('Invalid file name');
+            return;
+          }
+          const chunks: Buffer[] = [];
+          req.on('data', (chunk: Buffer) => chunks.push(chunk));
+          req.on('end', () => {
+            try {
+              const buffer = Buffer.concat(chunks);
+              const target = path.join(mediaImagesDir, name);
+              if (!fs.existsSync(target) || fs.statSync(target).size !== buffer.length) {
+                const tmp = `${target}.tmp.${process.pid}.${Date.now()}`;
+                fs.writeFileSync(tmp, buffer);
+                fs.renameSync(tmp, target);
+              }
+              res.setHeader('Content-Type', 'application/json');
+              res.end(JSON.stringify({ ok: true }));
+            } catch (e: any) {
+              res.statusCode = 500;
+              res.end(e?.message || 'Write failed');
+            }
+          });
+          return;
+        }
+
+        const target = path.join(mediaImagesDir, filename);
+        if (req.method === 'GET' && imageName.test(filename) && fs.existsSync(target)) {
+          const ext = path.extname(filename).slice(1);
+          const subtype = ext === 'jpg' ? 'jpeg' : ext === 'svg' ? 'svg+xml' : ext;
+          res.setHeader('Content-Type', `image/${subtype}`);
+          res.setHeader('X-Content-Type-Options', 'nosniff');
+          // An SVG opened directly must not run scripts on the app's origin.
+          res.setHeader('Content-Security-Policy', 'sandbox');
+          fs.createReadStream(target).pipe(res);
+          return;
+        }
+
+        res.statusCode = 404;
+        res.end('Not Found');
       });
 
       // Database & Backups Handler
