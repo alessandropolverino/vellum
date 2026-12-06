@@ -9,8 +9,11 @@ type Phase = 'idle' | 'checking' | 'upToDate' | 'available' | 'installing' | 'er
 
 const AUTO_CHECK_DELAY_MS = 5000;
 
+// The updater plugin is desktop-only: mobile builds are updated through the app stores.
 const isDesktopApp = (): boolean =>
-  typeof window !== 'undefined' && Boolean((window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__);
+  typeof window !== 'undefined' &&
+  Boolean((window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__) &&
+  !/Android|iPhone|iPad/i.test(navigator.userAgent);
 
 /** Header button + modal that checks GitHub Releases for a signed update and installs it. */
 export const UpdateControl: React.FC = () => {

@@ -631,10 +631,13 @@ async fn read_image_media(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
-        .manage(live::LiveState::default())
+    let builder = tauri::Builder::default().manage(live::LiveState::default());
+    // The updater and restart plugins only exist on desktop (see Cargo.toml).
+    #[cfg(desktop)]
+    let builder = builder
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_process::init());
+    builder
         .invoke_handler(tauri::generate_handler![
             load_local_database,
             check_database_update,

@@ -121,6 +121,11 @@ export const App: React.FC = () => {
       e.preventDefault();
     };
     window.addEventListener('beforeunload', onBeforeUnload);
+    // Mobile OSes kill backgrounded apps without a close event: save as soon as the app is hidden.
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') void commitAndFlush();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
     let unlisten: (() => void) | undefined;
     let disposed = false;
     if (window.__TAURI_INTERNALS__) {
@@ -141,6 +146,7 @@ export const App: React.FC = () => {
       disposed = true;
       unlisten?.();
       window.removeEventListener('beforeunload', onBeforeUnload);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
     };
   }, []);
 
