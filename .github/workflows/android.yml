@@ -1,0 +1,67 @@
+name: Android debug APK
+
+# Builds an installable (debug-signed) arm64 APK and uploads it as a workflow artifact.
+# Experimental: used for the Android spike, not a release channel.
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - 'feat/android*'
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Install Rust (aarch64 Android target)
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup target add aarch64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: android-aarch64
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Point Tauri at the preinstalled NDK
+        run: |
+          echo "NDK_HOME=${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}" >> "$GITHUB_ENV"
+
+      - run: npm ci
+
+      - name: Build debug APK (arm64 only)
+        run: npx tauri android build --debug --apk --target aarch64 --ci
+
+      - name: Collect APK
+        run: |
+          mkdir -p out
+          find src-tauri/gen/android -name '*.apk' -path '*outputs*' -exec cp -v {} out/ \;
+          ls -lh out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vellum-android-debug-apk
+          path: out/*.apk
+          if-no-files-found: error
+          retention-days: 14
