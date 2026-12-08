@@ -6,6 +6,7 @@ All notable user-facing changes to Vellum are documented in this file.
 
 - App: unsaved edits are now written to disk as soon as the app window is hidden or minimised, not only on close.
 - Android (experimental): the project can now be built for Android with `npm run tauri android dev`; the in-app updater is hidden there.
+- Android (experimental): the launcher icon is now the Vellum icon instead of the default Tauri one, and the UI no longer slides under the status bar, the navigation bar/dock or the keyboard.
 
 ## Windows 0.8.0 — 2026-12-05
 
