@@ -1,7 +1,6 @@
 <resources xmlns:tools="http://schemas.android.com/tools">
-    <!-- Base application theme. The app is always dark (bg-stone-950), so the area under
-         the system bars matches it in both day and night mode. -->
+    <!-- Base application theme. -->
     <style name="Theme.vellum" parent="Theme.Material3.DayNight.NoActionBar">
-        <item name="android:windowBackground">@color/vellum_window_bg</item>
+        <!-- Customize your theme here. -->
     </style>
 </resources>
