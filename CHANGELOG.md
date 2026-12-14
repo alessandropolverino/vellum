@@ -4,6 +4,8 @@ All notable user-facing changes to Vellum are documented in this file.
 
 ## Unreleased
 
+- Windows: the update-signing key has been replaced. Existing installs cannot verify updates signed with the new key, so the first update after this change must be installed manually by downloading the latest installer from the GitHub releases page; automatic updates work again from that version onward.
+
 ## Windows 0.8.0 — 2026-12-05
 
 - App: several things can now be shown to players at once. A new **Shown** tab in the live session lists everything players can see, who sees it, and lets you hide each item or all of them. On their phones, players get a **Shown** tab to reopen anything after closing the popup, so a handout or an item given to them stays available. The list is saved with the session, and you can also give things to characters whose player is not connected.
