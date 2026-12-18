@@ -8,6 +8,7 @@ All notable user-facing changes to Vellum are documented in this file.
 - Windows: the app executable is now named `vellum-dm-studio.exe` (it was `vellum.exe`), so Discord no longer shows it as the game "Vellum". The app data folder and settings are unchanged.
 - Android (experimental): the project can now be built for Android with `npm run tauri android dev`; the in-app updater is hidden there.
 - Android (experimental): pushing a tag `android-vX.Y.Z` now builds a signed arm64 APK and publishes it as a GitHub pre-release, so the app can be updated in place (for example with Obtainium) without uninstalling.
+- Android (experimental): the launcher icon is now the Vellum icon instead of the default Tauri one, and the UI no longer slides under the status bar, the navigation bar/dock or the keyboard.
 
 ## Windows 0.8.0 — 2026-12-05
 

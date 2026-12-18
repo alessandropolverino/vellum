@@ -1,6 +1,7 @@
 <resources xmlns:tools="http://schemas.android.com/tools">
     <!-- Base application theme. -->
     <style name="Theme.vellum" parent="Theme.Material3.DayNight.NoActionBar">
-        <!-- Customize your theme here. -->
+        <!-- Same dark tone as the web UI (stone-950), so the system bar areas blend in. -->
+        <item name="android:windowBackground">@color/vellum_background</item>
     </style>
 </resources>
